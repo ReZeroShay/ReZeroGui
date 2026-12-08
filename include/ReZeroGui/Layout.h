@@ -10,6 +10,12 @@ namespace ReZeroGui {
         Vector2 cursor;
         // 所有已放置控件所达到的最远内容边界
         Vector2 cursorMax;
+        // 内容坐标 → 屏幕坐标的位移，通常是 (0, -offsetY)。
+        //
+        // 只有 place() 的返回值会加上它：游标的推进、contentSize()、availableWidth() 仍然在内容
+        // 坐标系里算，所以"这块内容有多高"永远是完整内容高度，而不是"减掉滚动量之后剩下的那截"。
+        // 滚动不改变任何控件之间的位置关系，只把整块内容在屏幕上下挪。
+        Vector2 scroll{0.0f, 0.0f};
         // 当前行的起始 X 坐标。
         float lineStartX = 0.0f;
         // 当前行中最高控件的高度。
@@ -26,6 +32,7 @@ namespace ReZeroGui {
             max = maxPoint;
             cursor = minPoint;
             cursorMax = minPoint;
+            scroll = Vector2(0.0f, 0.0f);
             lineStartX = minPoint.x;
             lineHeight = 0.0f;
             indent = 0.0f;
@@ -37,6 +44,8 @@ namespace ReZeroGui {
         // 默认每个控件独占一行：放置完成后，会将换行标记设为 true，
         // 使下一个控件在放置前先换到新的一行。
         // 只有调用 sameLine()，才能让下一个控件接着当前控件排列。
+        //
+        // 返回值是**屏幕坐标**（已经加上 scroll），其余状态都在内容坐标系里。
         auto place(Vector2 size, Vector2 itemSpacing) noexcept -> Rect {
             if (pendingWrap) {
                 wrap(itemSpacing);
@@ -46,11 +55,12 @@ namespace ReZeroGui {
                 // 第一行不会经过 wrap()，少了这一步"缩进"就只对第二行起的内容生效。
                 cursor.x = lineStartX + indent;
             }
-            const Rect rect(cursor, size);
+            const Vector2 contentMax = cursor + size;
+            const Rect rect(cursor + scroll, size);
             cursor.x += size.x + itemSpacing.x;
             lineHeight = maximum(lineHeight, size.y);
-            cursorMax.x = maximum(cursorMax.x, rect.maxX());
-            cursorMax.y = maximum(cursorMax.y, rect.maxY());
+            cursorMax.x = maximum(cursorMax.x, contentMax.x);
+            cursorMax.y = maximum(cursorMax.y, contentMax.y);
             pendingWrap = true;
             return rect;
         }

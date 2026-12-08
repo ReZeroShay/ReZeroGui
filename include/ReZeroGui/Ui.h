@@ -1,5 +1,6 @@
 #pragma once
 #include <concepts>
+#include <initializer_list>
 #include <ReZeroGui/ReZeroLib.h>
 #include <ReZeroGui/Context.h>
 #include <ReZeroGui/Format.h>
@@ -13,6 +14,7 @@ namespace ReZeroGui {
     class RadioButtonBuilder;
     class SwitchToggleBuilder;
     class KeyBindBuilder;
+    class ComboBuilder;
     template <typename T> class SliderBuilder;
     struct TextInputBuilder;
     class ProgressBarBuilder;
@@ -235,6 +237,28 @@ namespace ReZeroGui {
             return changed;
         }
 
+        // ---- 弹出面板的打开 / 关闭记账 ------------------------------------------
+        //
+        // 同一时间只有一个面板：打开新的会替换旧的。面板的位置记录在 PopupState 里，
+        // Context::isMouseHoveringRect() 用它来"吃掉面板外面的点击"（鼠标模态），
+        // State::endFrame() 则按帧号把"这一帧没人重新打开"的面板清掉。
+        // keybind 和 combo 两个控件共用这一套。
+
+        inline auto isPopupOpen(const PopupState &popup, Id id) noexcept -> bool {
+            return id != InvalidId && popup.id == id;
+        }
+
+        inline void openPopup(Context &ctx, PopupState &popup, Id id, const Rect &bounds) noexcept {
+            popup.id = id;
+            popup.bounds = bounds;
+            popup.frame = ctx.frame();
+        }
+
+        inline void closePopup(PopupState &popup) noexcept {
+            popup.id = InvalidId;
+            popup.bounds = Rect();
+        }
+
     } // namespace detail
 
     class Ui {
@@ -270,6 +294,7 @@ namespace ReZeroGui {
         auto separator() noexcept -> SeparatorBuilder;
         auto separatorText(u8StringView text) noexcept -> SeparatorTextBuilder;
         auto keybind(u8StringView text) noexcept -> KeyBindBuilder;
+        auto combo(u8StringView text) noexcept -> ComboBuilder;
 
         /// 让下一个控件接着当前这一行放，而不是另起一行；见 LayoutContext::sameLine()。
         void sameLine() noexcept { Ctx.sameLine(); }
@@ -345,6 +370,14 @@ namespace ReZeroGui {
                 build();
             }
             return IsClicked;
+        }
+
+        /// 按钮占用的屏幕矩形。注意返回类型要写全限定名：类成员也叫 Rect。
+        ::ReZeroGui::Rect rect() noexcept {
+            if (!IsBuilt) {
+                build();
+            }
+            return Rect;
         }
 
         auto hovered() noexcept -> bool {
@@ -758,6 +791,14 @@ namespace ReZeroGui {
             self.Alignment = value;
             return std::forward<decltype(self)>(self);
         }
+
+        // 给 End / SpaceBetween 这类"利用整行宽度"的对齐方式一个宽度上限（0 = 不限制）。
+        // 值小于可用宽度时，这一行不再撑满，于是可以在同一行末尾接着放别的控件，
+        // 详见 SwitchToggleBuilder::maxWidth() 的说明。
+        auto &&maxWidth(this auto &&self, float value) noexcept {
+            self.MaxWidth = value;
+            return std::forward<decltype(self)>(self);
+        }
         auto value(this auto &&self) noexcept {
             if (!self.IsBuilt) {
                 std::forward<decltype(self)>(self).build();
@@ -777,6 +818,7 @@ namespace ReZeroGui {
                                                             ToggleRowParams{.markerSize = Vector2(boxSize, boxSize),
                                                                             .direction = Direction,
                                                                             .alignment = Alignment,
+                                                                            .maxWidth = MaxWidth,
                                                                             .disabled = Disabled});
 
             if (line.interaction.clicked && Value != nullptr && !Disabled) {
@@ -815,6 +857,7 @@ namespace ReZeroGui {
         bool *Value = nullptr;
         LayoutDirection Direction = LayoutDirection::Normal;
         HorizontalAlignment Alignment = HorizontalAlignment::Start;
+        float MaxWidth = 0.0f;
         bool Disabled = false;
         bool IsBuilt = false;
     };
@@ -848,6 +891,13 @@ namespace ReZeroGui {
             return std::forward<decltype(self)>(self);
         }
 
+        // 同 CheckboxBuilder::maxWidth()：给 End / SpaceBetween 一个宽度上限，
+        // 好让同一行末尾还能放别的控件。
+        auto &&maxWidth(this auto &&self, float value) noexcept {
+            self.MaxWidth = value;
+            return std::forward<decltype(self)>(self);
+        }
+
         auto &&optionValue(this auto &&self, int value) noexcept {
             self.OptionValue = value;
             return std::forward<decltype(self)>(self);
@@ -873,6 +923,7 @@ namespace ReZeroGui {
                                         ToggleRowParams{.markerSize = Vector2(circleSize, circleSize),
                                                         .direction = Direction,
                                                         .alignment = Alignment,
+                                                        .maxWidth = MaxWidth,
                                                         .disabled = Disabled});
 
             if (line.interaction.clicked && Current != nullptr && !Disabled && *Current != OptionValue) {
@@ -909,6 +960,7 @@ namespace ReZeroGui {
         int OptionValue = 0;
         LayoutDirection Direction = LayoutDirection::Normal;
         HorizontalAlignment Alignment = HorizontalAlignment::Start;
+        float MaxWidth = 0.0f;
         bool Disabled = false;
         bool IsBuilt = false;
     };
@@ -922,6 +974,11 @@ namespace ReZeroGui {
                 build();
             }
         }
+
+        // builder 是"析构时构建一次"的对象，复制一份会让同一帧构建两次（同一 id 两次动画推进，
+        // 调试下会触发 AnimationState 的断言），所以和其它 builder 一样禁止复制。
+        SwitchToggleBuilder(const SwitchToggleBuilder &) = delete;
+        SwitchToggleBuilder &operator=(const SwitchToggleBuilder &) = delete;
 
         auto &&checked(this auto &&self, bool *value) noexcept {
             self.Value = value;
@@ -951,6 +1008,24 @@ namespace ReZeroGui {
             return std::forward<decltype(self)>(self);
         }
 
+        // 给 "利用整行宽度" 的对齐方式（End / SpaceBetween）一个宽度上限。
+        //
+        // 传 0 表示不限制（默认，撑满整行）。给一个小于可用宽度的值时，这一行只占那么宽，
+        // 于是可以在同一行的末尾接着放别的控件：
+        //
+        //     const float tail = 90.0f;
+        //     ui.switchToggle(u8"toggle").checked(&value)
+        //         .alignment(ReZeroGui::HorizontalAlignment::SpaceBetween)
+        //         .maxWidth(ui.ctx().contentRegionWidth() - tail);
+        //     ui.sameLine();
+        //     ui.button(u8"reset").width(tail - ui.ctx().style().itemInnerSpacing.x);
+        //
+        // 上限不会把这一行压到放不下自己内容：内容本身更宽时按内容走。
+        auto &&maxWidth(this auto &&self, float value) noexcept {
+            self.MaxWidth = value;
+            return std::forward<decltype(self)>(self);
+        }
+
       private:
         void build() {
             if (IsBuilt) {
@@ -966,6 +1041,7 @@ namespace ReZeroGui {
                                                       ToggleRowParams{.markerSize = Vector2(trackWidth, trackHeight),
                                                                       .direction = Direction,
                                                                       .alignment = Alignment,
+                                                                      .maxWidth = MaxWidth,
                                                                       .disabled = Disabled});
 
             if (line.interaction.clicked && Value != nullptr && !Disabled) {
@@ -1013,6 +1089,7 @@ namespace ReZeroGui {
         u8StringView Text;
         LayoutDirection Direction = LayoutDirection::Normal;
         HorizontalAlignment Alignment = HorizontalAlignment::Start;
+        float MaxWidth = 0.0f;
         bool IsBuilt = false;
         float Smoothing = 0.08f;
         bool Disabled = false;
@@ -1079,18 +1156,27 @@ namespace ReZeroGui {
     // 判断当前是否应当由 UI 接收键盘输入，从而避免宿主程序自己的快捷键
     // 在用户配置按键时意外触发。
 
-    // 按键绑定的具体用途由宿主程序负责处理。
+    // 按键绑定的具体用途由宿主程序负责处理。两种写法：
     //
-    // 例如：
-    //   ui.keyBind("Jump").key(&jumpKey);
+    // 1) 宿主自己轮询按键状态：
+    //
+    //   ui.keybind(u8"Jump").key(&jumpKey);
     //
     //   if (ctx.io().isKeyPressed(jumpKey)) {
     //       jump();
     //   }
     //
+    // 2) 直接把动作挂在控件上（按下绑定的键时执行闭包，见 onPress()）：
+    //
+    //   ui.keybind(u8"Jump").key(&jumpKey).onPress([](ReZeroGui::Ui &) { jump(); });
+    //
     // 上述代码将一个名为 "Jump" 的按键绑定控件与 jumpKey 关联。
     // 当用户通过 UI 设置按键后，宿主程序可以检查该按键是否被按下，
     // 并在按下时执行 jump()。
+    //
+    // 标签是可选的：写 u8"##jump" 时显示文本为空、身份还是 "jump"，于是这一行只剩触发区
+    // （未绑定时画键盘图标，绑定了显示键名）；键盘图标的宽度用 iconSize() 指定。
+    // 完全不写标签（u8""）也可以，但同一窗口里只能有一个——身份会撞在一起。
     class KeyBindBuilder {
       public:
         KeyBindBuilder(Ui &ui, u8StringView text, PopupState &popup, KeyBindState &keybind) noexcept
@@ -1113,6 +1199,28 @@ namespace ReZeroGui {
             return std::forward<decltype(self)>(self);
         }
 
+        /// 绑定的键被按下时执行 \p callback，宿主用它把绑定直接接到自己的动作上。
+        ///
+        ///     ui.keybind(u8"Jump").key(&jumpKey).onPress([](ReZeroGui::Ui &) { jump(); });
+        ///
+        /// 以下情况不触发：控件被禁用、这一帧正在改绑（那一下按键是用来设绑定的）、
+        /// 文本框正在输入、或者别的 keybind 正在监听。
+        template <class F>
+            requires std::invocable<F &, Ui &>
+        auto &&onPress(this auto &&self, F &&callback) noexcept {
+            self.pressCallback = Function<void(Ui &)>(callback);
+            return std::forward<decltype(self)>(self);
+        }
+
+        /// 键盘图标（未绑定时的那个标记）的宽度，单位像素。0（默认）表示跟随 Style::fontSize。
+        ///
+        /// 图标高度按宽度的 0.62 倍算；给得比默认大时，这一行会跟着变高，图标不会溢出触发区。
+        /// 绑定了键之后，触发区至少留出同样的宽度，键名不会被挤到图标下面。
+        auto &&iconSize(this auto &&self, float width) noexcept {
+            self.IconWidth = width;
+            return std::forward<decltype(self)>(self);
+        }
+
         void build() noexcept {
             if (IsBuilt) {
                 return;
@@ -1120,8 +1228,12 @@ namespace ReZeroGui {
             IsBuilt = true;
 
             const Style &style = ui.ctx().style();
-            const float iconWidth = style.fontSize;
-            const float height = style.fontSize + style.framePadding.y * 2.0f;
+            // 键盘图标宽度：宿主指定就用它，否则跟随字号。
+            const float iconWidth = IconWidth > 0.0f ? IconWidth : style.fontSize;
+            // 图标高度按宽度的 0.62 倍画（drawKeyboardIcon），触发区至少要高到放得下它。
+            const float iconHeight = iconWidth * 0.62f;
+            const float height =
+                maximum(style.fontSize + style.framePadding.y * 2.0f, iconHeight + style.framePadding.y * 2.0f);
 
             // 按键绑定的实际存储由调用方负责。
             //
@@ -1165,6 +1277,21 @@ namespace ReZeroGui {
             Bound = bind.key;
             if (bind.changed && Key != nullptr) {
                 *Key = bind.key;
+            }
+
+            // 绑定的键被按下时执行宿主给的闭包。
+            //
+            // 放在可见性判断之前：快捷键不应该因为控件被滚出裁剪区（或者窗口折叠）就失效。
+            // 不触发的几种情况：控件禁用、这一帧正在改绑（按键是用来设绑定而不是执行动作的）、
+            // 文本框正在输入、或者别的 keybind 正在监听。
+            if (!Disabled && !Listening && !bind.changed && Bound != Input::KeyCode::None && pressCallback) {
+                const PersistentState &persistent = ui.ctx().persistentState();
+                const bool keyboardTaken =
+                    persistent.textEdit.focused != InvalidId || persistent.keyBind.listening != InvalidId;
+                if (!keyboardTaken && ui.ctx().io().isKeyPressed(Bound)) {
+                    Pressed = true;
+                    pressCallback(ui);
+                }
             }
 
             if (!ui.ctx().isItemVisible(rect_)) {
@@ -1223,11 +1350,27 @@ namespace ReZeroGui {
             return Listening;
         }
 
+        /// 本帧绑定的键是否被按下（也就是 onPress 回调执行的那一帧）。
+        bool pressed() noexcept {
+            if (!IsBuilt) {
+                build();
+            }
+            return Pressed;
+        }
+
         Input::KeyCode key() noexcept {
             if (!IsBuilt) {
                 build();
             }
             return Bound;
+        }
+
+        /// 控件这一行占用的屏幕矩形（标签 + 触发区；没有标签时就是触发区本身）。
+        Rect rect() noexcept {
+            if (!IsBuilt) {
+                build();
+            }
+            return rect_;
         }
 
         Rect popupRect() noexcept {
@@ -1334,8 +1477,9 @@ namespace ReZeroGui {
 
             // 弹出面板在这里直接绘制到覆盖层中，该层会在所有窗口绘制完成后再进行绘制。
             // 面板的绘制顺序由覆盖层决定，窗口帧本身不需要了解弹出面板的外观或绘制细节。
+            // 底色用 PopupBackground：和窗口底一样的话，浮层就只剩一圈边框。
             DrawList &layer = ui.ctx().overlay();
-            layer.addRectFilled(panel.position(), panel.maxPoint(), style.pixel(PixelIndex::WindowBackground),
+            layer.addRectFilled(panel.position(), panel.maxPoint(), style.pixel(PixelIndex::PopupBackground),
                                 style.frameRounding);
             if (style.frameBorderSize > 0.0f) {
                 layer.addRect(panel.position(), panel.maxPoint(), style.pixel(PixelIndex::Border), style.frameRounding,
@@ -1371,21 +1515,14 @@ namespace ReZeroGui {
 
         // 当弹出面板由 \p id 持有时返回 true。
         // 同一时间只能打开一个弹出面板，无论它由哪个控件打开；打开另一个面板会替换当前面板。
-        auto isPopupOpen(Id id) noexcept -> bool { return id != InvalidId && Popup.id == id; }
+        auto isPopupOpen(Id id) noexcept -> bool { return detail::isPopupOpen(Popup, id); }
 
         // 在 \p bounds 指定的区域打开由 \p id 标识的弹出面板，并记录其位置和范围，
         // 以便鼠标输入拦截逻辑判断哪些点击会关闭面板。
         // 同时记录当前帧编号，这样如果某个控件不再被声明，其弹出面板就不会遗留，
-        void openPopup(Id id, const Rect &bounds) noexcept {
-            Popup.id = id;
-            Popup.bounds = bounds;
-            Popup.frame = ui.ctx().frame();
-        }
+        void openPopup(Id id, const Rect &bounds) noexcept { detail::openPopup(ui.ctx(), Popup, id, bounds); }
 
-        void closePopup() noexcept {
-            Popup.id = InvalidId;
-            Popup.bounds = Rect();
-        }
+        void closePopup() noexcept { detail::closePopup(Popup); }
 
         // 当 \p id 正在等待用户按下按键时返回 true；参见 run()。
         auto isKeyBindListening(Id id) noexcept -> bool { return id != InvalidId && Keybind.listening == id; }
@@ -1399,11 +1536,370 @@ namespace ReZeroGui {
         Input::KeyCode Bound = Input::KeyCode::None;
         PopupState &Popup;
         KeyBindState &Keybind;
+        Function<void(Ui &)> pressCallback;
         bool Disabled = false;
         bool IsBuilt = false;
         bool changed_ = false;
         bool Clicked = false;
         bool Listening = false;
+        bool Pressed = false;
+        float IconWidth = 0.0f;
+    };
+
+    // 下拉列表（组合框）。
+    //
+    //     const ReZeroGui::u8StringView shadings[] = {u8"Flat", u8"Smooth"};
+    //     ui.combo(u8"Shading").items(shadings).selected(&shading);
+    //
+    // 也接受直接写出来的条目：ui.combo(u8"Shading").items({u8"Flat", u8"Smooth"}).selected(&shading)。
+    // 条目是非拥有视图，至少要活到本帧结束；写在一次链式调用里就没问题，存到变量里则要保证
+    // 它在 build() 之前不被销毁。
+    //
+    // 点触发区打开一列选项，点其中一行把索引写回 \p selected 并关闭；点面板外面只关闭面板，
+    // 这一次点击不会传给下面的控件——Context 把打开的面板当鼠标模态区域
+    // （见 Context::isMouseHoveringRect()）。Escape 也能关。
+    //
+    // 面板画在 Context 的覆盖层上，因此盖在触发控件之后声明的所有内容之上，也**不受窗口裁剪**：
+    // 行的命中判定直接用矩形（面板既然是覆盖层上画出来的，能看见就能点）。面板位置只按显示区域
+    // 收敛——下方放不下就翻到触发区上方；条目仍然放不下时面板限高，多出来的部分用滚轮或右侧
+    // 滚动条查看（行被裁剪到面板里，不会溢出）。之所以不按当前窗口的裁剪矩形收敛，是因为本库的
+    // 窗口会收缩到内容大小，下拉框下面根本没有空间，那样它会永远打不开。
+    class ComboBuilder {
+      public:
+        ComboBuilder(Ui &ui, u8StringView text, PopupState &popup) noexcept
+            : ui(ui), Id(ui.ctx().id(labelId(text))), Text(labelText(text)), Popup(popup) {}
+
+        ~ComboBuilder() noexcept {
+            if (!IsBuilt) {
+                build();
+            }
+        }
+
+        ComboBuilder(const ComboBuilder &) = delete;
+        ComboBuilder &operator=(const ComboBuilder &) = delete;
+
+        /// 条目：调用方持有的字符串视图，生命周期见上面的说明。
+        auto &&items(this auto &&self, Span<const u8StringView> values) noexcept {
+            self.Items = values;
+            return std::forward<decltype(self)>(self);
+        }
+
+        template <std::size_t N> auto &&items(this auto &&self, const u8StringView (&values)[N]) noexcept {
+            self.Items = Span<const u8StringView>(values, N);
+            return std::forward<decltype(self)>(self);
+        }
+
+        /// 直接写在调用处的一组条目，省掉先声明数组。
+        auto &&items(this auto &&self, std::initializer_list<u8StringView> values) noexcept {
+            self.Items = Span<const u8StringView>(values.begin(), values.size());
+            return std::forward<decltype(self)>(self);
+        }
+
+        /// 选中项写回的位置。读到的值会先钳到 [0, 条目数 - 1]，写回的也是钳制后的值。
+        auto &&selected(this auto &&self, int *target) noexcept {
+            self.Value = target;
+            return std::forward<decltype(self)>(self);
+        }
+
+        auto &&disabled(this auto &&self, bool enabled = true) noexcept {
+            self.Disabled = enabled;
+            return std::forward<decltype(self)>(self);
+        }
+
+        /// 触发区固定占这么宽（0 = 不指定，吃整行或 setNextItemWidth() 的值）。
+        auto &&width(this auto &&self, float value) noexcept {
+            self.ExplicitWidth = value;
+            return std::forward<decltype(self)>(self);
+        }
+
+        /// 面板滚动状态的 id；配合 Context::scrollOffset() 读它当前滚到哪儿了。
+        auto scrollId() const noexcept -> ::ReZeroGui::Id { return hashCombine(Id, ::ReZeroGui::Id(0x5C8033u)); }
+
+        /// 本帧选中项的下标（钳制之后）。
+        int selectedIndex() noexcept {
+            if (!IsBuilt) {
+                build();
+            }
+            return Bound;
+        }
+
+        /// 本帧是否因为用户点选了另一行而改变。
+        bool changed() noexcept {
+            if (!IsBuilt) {
+                build();
+            }
+            return Changed;
+        }
+
+        /// 面板当前是否打开。
+        bool open() noexcept {
+            if (!IsBuilt) {
+                build();
+            }
+            return Opened;
+        }
+
+        /// 触发区的屏幕矩形。
+        Rect rect() noexcept {
+            if (!IsBuilt) {
+                build();
+            }
+            return rect_;
+        }
+
+        /// 面板打开时的屏幕矩形；关闭时是空矩形。
+        Rect popupRect() noexcept {
+            if (!IsBuilt) {
+                build();
+            }
+            return popup_;
+        }
+
+        void build() noexcept {
+            if (IsBuilt) {
+                return;
+            }
+            IsBuilt = true;
+
+            const Style &style = ui.ctx().style();
+            const int count = static_cast<int>(Items.size());
+
+            // 标签独占一行，触发区占下一行的整宽：和 inputText / slider 的排布一致。
+            if (!Text.empty()) {
+                const Vector2 labelSize = ui.ctx().calculateTextSize(Text);
+                const Rect labelRect = ui.ctx().placeItem(labelSize);
+                if (ui.ctx().isItemVisible(labelRect)) {
+                    ui.ctx().renderText(labelRect.position(), Text, style.pixel(PixelIndex::Text), ui.ctx().font(), 0.0f);
+                }
+            }
+
+            const float rowHeight = style.fontSize + style.framePadding.y * 2.0f;
+            // 显式宽度优先，否则吃"下一个控件宽度"（setNextItemWidth），再否则整行。
+            const float triggerWidth = ExplicitWidth > 0.0f ? ExplicitWidth : ui.ctx().itemWidth();
+            rect_ = ui.ctx().placeItem(Vector2(triggerWidth, rowHeight));
+            const Rect trigger = rect_;
+
+            // 先把索引钳到合法范围：宿主传进来的可能是旧值，或者条目数这帧变少了。
+            int bound = Value != nullptr ? *Value : Bound;
+            if (count <= 0) {
+                bound = 0;
+            } else if (bound < 0) {
+                bound = 0;
+            } else if (bound >= count) {
+                bound = count - 1;
+            }
+            Bound = bound;
+
+            const bool wasOpen = detail::isPopupOpen(Popup, Id);
+
+            // 没有条目，或者触发区被滚出裁剪区：面板不能继续占着鼠标模态。
+            if (count <= 0 || !ui.ctx().isItemVisible(trigger)) {
+                if (wasOpen) {
+                    detail::closePopup(Popup);
+                }
+                Opened = false;
+                if (Value != nullptr) {
+                    *Value = bound;
+                }
+                return;
+            }
+
+            const Rect bounds(Vector2(), ui.ctx().displaySize());
+            const Vector2 mouse = ui.ctx().io().currentMousePosition();
+            const bool pressed = ui.ctx().io().isMouseClicked(Input::MouseButton::Left);
+            const float gap = style.itemInnerSpacing.y;
+            const float pad = style.framePadding.y;
+            const float rowInset = 2.0f;
+
+            // 面板宽度至少和触发区一样宽；条目文字更长就跟着放宽。
+            float widest = trigger.width;
+            for (const u8StringView &item : Items) {
+                widest = maximum(widest, ui.ctx().calculateTextSize(item).x + style.framePadding.x * 2.0f);
+            }
+
+            // 面板：内容高 = 条目数 × 行高。整块放得下就原样显示；放不下就按可用空间限高，
+            // 多出来的部分靠滚动（滚轮 / 右侧滚动条）查看。
+            const float contentHeight = static_cast<float>(count) * rowHeight;
+            const float fullPanelHeight = contentHeight + pad * 2.0f;
+            const float below = bounds.maxY() - trigger.maxY() - gap;
+            const float above = trigger.y - bounds.y - gap;
+            const bool flip = below < fullPanelHeight && above > below;
+            const float space = maximum(0.0f, flip ? above : below);
+            const float listHeight = minimum(contentHeight, maximum(0.0f, space - pad * 2.0f));
+            const bool hasRoom = listHeight >= 1.0f;
+            const float panelHeight = listHeight + pad * 2.0f;
+
+            Rect panel(trigger.x, flip ? trigger.y - gap - panelHeight : trigger.maxY() + gap, widest, panelHeight);
+            if (panel.maxX() > bounds.maxX()) {
+                panel.x = maximum(bounds.x, bounds.maxX() - panel.width);
+            }
+            if (panel.x < bounds.x) {
+                panel.x = bounds.x;
+            }
+            const Rect rowsViewport(panel.x + rowInset, panel.y + pad, maximum(1.0f, panel.width - rowInset * 2.0f),
+                                    maximum(1.0f, listHeight));
+
+            const bool hovered = !Disabled && ui.ctx().isMouseHoveringRect(trigger, Id);
+            bool open = wasOpen && !Disabled && hasRoom;
+            if (Disabled) {
+                if (wasOpen) {
+                    detail::closePopup(Popup);
+                }
+            } else if (pressed) {
+                // 面板里点任何地方都保持打开（选哪一行见下面）；点外面只关闭。
+                open = wasOpen ? panel.contains(mouse) : hovered;
+            }
+            if (open && ui.ctx().io().isKeyPressed(Input::KeyCode::Escape)) {
+                open = false;
+            }
+
+            // 滚动：目标值跨帧保留，显示值平滑追上去；刚打开的那一帧回到顶部。
+            // 注意 Id 既是类型也是成员名，写全限定名才能当类型用。
+            const ::ReZeroGui::Id scrollId = hashCombine(Id, ::ReZeroGui::Id(0x5C8033u));
+            ScrollStates::Slot *slot = nullptr;
+            float displayed = 0.0f;
+            float maxOffset = 0.0f;
+            if (open) {
+                slot = &ui.ctx().persistentState().scroll.slot(scrollId, ui.ctx().frame());
+                maxOffset = maximum(0.0f, contentHeight - listHeight);
+                slot->maximum = maxOffset;
+                if (!wasOpen) {
+                    slot->target = 0.0f;
+                }
+                // 面板是覆盖层上的模态区域：鼠标在面板上时这一滚归它，不再传给下面的窗口。
+                if (panel.contains(mouse)) {
+                    const float delta = ui.ctx().takeWheelScroll(maxOffset);
+                    if (delta != 0.0f) {
+                        slot->target = clampFloat(slot->target + delta, 0.0f, maxOffset);
+                    }
+                }
+                slot->target = clampFloat(slot->target, 0.0f, maxOffset);
+                displayed = clampFloat(ui.ctx().scrollDisplayed(scrollId, slot->target), 0.0f, maxOffset);
+            }
+            const int firstRow = static_cast<int>(displayed / rowHeight);
+            const int endRow = minimum(count, static_cast<int>((displayed + listHeight) / rowHeight) + 1);
+
+            // 滚动条：覆盖层上的东西直接按矩形命中（不受窗口裁剪约束）。
+            const ::ReZeroGui::Id barId = hashCombine(Id, ::ReZeroGui::Id(0x5C8034u));
+            ReZeroGui::Context::ScrollbarParts barParts{};
+            bool barThumbHovered = false;
+            bool barTrackHovered = false;
+            if (open && maxOffset > 0.0f && style.scrollbarSize > 0.0f) {
+                barParts = ui.ctx().scrollbarParts(rowsViewport, displayed, maxOffset, contentHeight);
+                barThumbHovered = barParts.thumb.contains(mouse);
+                barTrackHovered = barParts.track.contains(mouse);
+                ui.ctx().scrollbarBehavior(barId, barParts, *slot, barThumbHovered, barTrackHovered);
+            }
+
+            // 选行：刚打开的那一次点击不算，点滚动条也不算。
+            if (open && wasOpen && pressed && !barTrackHovered) {
+                for (int index = firstRow; index < endRow; ++index) {
+                    const Rect row(rowsViewport.x, rowsViewport.y + static_cast<float>(index) * rowHeight - displayed,
+                                   rowsViewport.width, rowHeight);
+                    if (!row.intersected(rowsViewport).contains(mouse)) {
+                        continue;
+                    }
+                    bound = index;
+                    Changed = true;
+                    open = false;
+                    break;
+                }
+            }
+
+            Bound = bound;
+            Opened = open;
+            if (Value != nullptr) {
+                *Value = bound;
+            }
+            if (open) {
+                detail::openPopup(ui.ctx(), Popup, Id, panel);
+                popup_ = panel;
+            } else if (wasOpen) {
+                detail::closePopup(Popup);
+            }
+
+            const Pixel ink = Disabled ? style.pixel(PixelIndex::TextDisabled) : style.pixel(PixelIndex::Text);
+
+            // 触发区：一个和输入框同高的框，左边当前条目，右边小三角。
+            Pixel triggerFill = style.pixel(PixelIndex::FrameBackground);
+            if (Disabled) {
+                triggerFill = triggerFill * 0.55f;
+            } else if (open) {
+                triggerFill = style.pixel(PixelIndex::FrameBackgroundActive);
+            } else if (hovered) {
+                triggerFill = style.pixel(PixelIndex::FrameBackgroundHovered);
+            }
+            detail::renderFrame(ui.ctx(), trigger, triggerFill, style.pixel(PixelIndex::Border), style.frameRounding,
+                                style.frameBorderSize > 0.0f);
+
+            const u8StringView currentText = Items[bound];
+            if (!currentText.empty()) {
+                const Vector2 currentSize = ui.ctx().calculateTextSize(currentText);
+                ui.ctx().renderText(
+                    Vector2(trigger.x + style.framePadding.x, trigger.y + (trigger.height - currentSize.y) * 0.5f),
+                    currentText, ink, ui.ctx().font(), 0.0f);
+            }
+
+            // 面板打开时三角朝上，顺便当作"已经展开"的提示。
+            const float arrow = style.fontSize * 0.22f;
+            ui.ctx().renderArrow(Vector2(trigger.maxX() - style.framePadding.x - arrow, trigger.center().y),
+                                 open ? ArrowDirection::Up : ArrowDirection::Down, ink, arrow);
+
+            if (!open) {
+                return;
+            }
+
+            // 面板画到覆盖层：它要盖在触发控件之后声明的所有内容之上。
+            DrawList &layer = ui.ctx().overlay();
+            // 弹出面板用自己的底色（PopupBackground），和窗口底区分开。
+            layer.addRectFilled(panel.position(), panel.maxPoint(), style.pixel(PixelIndex::PopupBackground),
+                                style.frameRounding);
+            if (style.frameBorderSize > 0.0f) {
+                layer.addRect(panel.position(), panel.maxPoint(), style.pixel(PixelIndex::Border), style.frameRounding,
+                              DrawCorner::All, style.frameBorderSize);
+            }
+
+            // 行裁剪到视口里：滚动时半行被切掉，而不是溢出面板。
+            layer.pushClipRect(rowsViewport);
+            for (int index = firstRow; index < endRow; ++index) {
+                const Rect row(rowsViewport.x, rowsViewport.y + static_cast<float>(index) * rowHeight - displayed,
+                               rowsViewport.width, rowHeight);
+                if (index == bound) {
+                    // 当前选中项用"按下"那一档底色，悬停项用浅一档。
+                    layer.addRectFilled(row.position(), row.maxPoint(), style.pixel(PixelIndex::FrameBackgroundActive),
+                                        0.0f);
+                } else if (row.contains(mouse) && rowsViewport.contains(mouse)) {
+                    layer.addRectFilled(row.position(), row.maxPoint(),
+                                        style.pixel(PixelIndex::FrameBackgroundHovered), 0.0f);
+                }
+                const Vector2 itemSize = ui.ctx().calculateTextSize(Items[index]);
+                ui.ctx().renderTextToDrawList(
+                    layer, Vector2(row.x + style.framePadding.x, row.y + (row.height - itemSize.y) * 0.5f), Items[index],
+                    ink, ui.ctx().font(), 0.0f);
+            }
+            layer.popClipRect();
+
+            if (maxOffset > 0.0f && style.scrollbarSize > 0.0f) {
+                ui.ctx().drawScrollbar(layer, barParts, barThumbHovered,
+                                       ui.ctx().persistentState().interaction.active == barId);
+            }
+        }
+
+      private:
+        Ui &ui;
+        Id Id;
+        Rect rect_;
+        Rect popup_;
+        u8StringView Text;
+        Span<const u8StringView> Items;
+        int *Value = nullptr;
+        PopupState &Popup;
+        int Bound = 0;
+        float ExplicitWidth = 0.0f;
+        bool Changed = false;
+        bool Opened = false;
+        bool Disabled = false;
+        bool IsBuilt = false;
     };
 
     // 滑块控件中拖动手柄的形状。
@@ -1432,6 +1928,12 @@ namespace ReZeroGui {
         auto &&range(this auto &&self, const T &minimum, const T &maximum) noexcept {
             self.Minimum = minimum;
             self.Maximum = maximum;
+            return std::forward<decltype(self)>(self);
+        }
+
+        /// 滑块这一行固定占这么宽（0 = 不指定，吃整行或 setNextItemWidth() 的值）。
+        auto &&width(this auto &&self, float value) noexcept {
+            self.ExplicitWidth = value;
             return std::forward<decltype(self)>(self);
         }
 
@@ -1490,7 +1992,8 @@ namespace ReZeroGui {
             }
 
             const float rowHeight = style.fontSize + style.framePadding.y * 2.0f;
-            const float width = ui.ctx().contentRegionWidth();
+            // 显式宽度优先，否则吃"下一个控件宽度"（setNextItemWidth），再否则整行。
+            const float width = ExplicitWidth > 0.0f ? ExplicitWidth : ui.ctx().itemWidth();
             rect_ = ui.ctx().placeItem(Vector2(width, rowHeight));
 
             // 细滑块绘制的轨道，垂直居中于其所在的行内。该行
@@ -1607,6 +2110,7 @@ namespace ReZeroGui {
         bool Changed = false;
         SliderGrabShape GrabShape = SliderGrabShape::Rectangle;
         bool ValueOnLabel = false;
+        float ExplicitWidth = 0.0f;
     };
 
     struct TextInputBuilder {
@@ -1669,7 +2173,7 @@ namespace ReZeroGui {
             }
 
             const float height = style.fontSize + style.framePadding.y * 2.0f;
-            const float width = explicitWidth_ > 0.0f ? explicitWidth_ : ui.ctx().contentRegionWidth();
+            const float width = explicitWidth_ > 0.0f ? explicitWidth_ : ui.ctx().itemWidth();
             const Rect rect = rect_ = ui.ctx().placeItem(Vector2(width, height));
 
             if (!disabled_ && !Buffer.empty()) {
@@ -1778,7 +2282,7 @@ namespace ReZeroGui {
 
             const Style &style = ui.ctx().style();
             const float height = ExplicitSize.y > 0.0f ? ExplicitSize.y : style.fontSize + style.framePadding.y;
-            const float width = ExplicitSize.x > 0.0f ? ExplicitSize.x : ui.ctx().contentRegionWidth();
+            const float width = ExplicitSize.x > 0.0f ? ExplicitSize.x : ui.ctx().itemWidth();
             const Rect rect = rect_ = ui.ctx().placeItem(Vector2(width, height));
 
             if (ui.ctx().isItemVisible(rect)) {
@@ -1931,6 +2435,9 @@ namespace ReZeroGui {
     inline auto Ui::keybind(u8StringView text) noexcept -> KeyBindBuilder {
         return KeyBindBuilder(*this, text, Ctx.persistentState().popup, Ctx.persistentState().keyBind);
     }
+    inline auto Ui::combo(u8StringView text) noexcept -> ComboBuilder {
+        return ComboBuilder(*this, text, Ctx.persistentState().popup);
+    }
     // 一帧之内的一个窗口作用域。
     //
     // 窗口在第一次真正需要它的时候才开启（show()、begin() 或析构），而不是在构造时：
@@ -1991,6 +2498,13 @@ namespace ReZeroGui {
 
         auto &&size(this auto &&self, float width, float height) noexcept {
             return std::forward<decltype(self)>(self).size(Vector2(width, height));
+        }
+
+        // 内容高过 \p value 就竖直滚动（窗口高度被截到这一上限，右侧出现滚动条）；
+        // 负数表示取消上限，窗口继续收缩包裹内容。
+        auto &&maxHeight(this auto &&self, float value) noexcept {
+            self.Params.maxHeight = value;
+            return std::forward<decltype(self)>(self);
         }
 
         WindowScope &padding(Vector2 value) noexcept {
@@ -2067,5 +2581,75 @@ namespace ReZeroGui {
         WindowParams Params;
         bool Opened = false;
         bool Visible = false;
+    };
+
+    // 一块固定大小的竖直滚动区域。
+    //
+    //     {
+    //         ReZeroGui::ScrollArea area(ui, u8"##log", 160.0f);
+    //         if (area.begin()) {
+    //             // 照常声明内容：超出的部分被裁剪，用滚轮或右侧滚动条查看。
+    //             ui.text(u8"line {}", 1);
+    //             ...
+    //         }
+    //     }
+    //
+    // 构造时就按 contentRegionWidth() × height 从当前布局里占走一块位置；begin() 之后内容排进
+    // 这块视口，滚动位置由 Context 的滚动状态跨帧保存。begin() 返回 false 表示这块区域整个落在
+    // 父裁剪之外（被滚出去了、或者窗口被折叠），此时内容不必声明。无论 begin() 返回什么，
+    // 析构或 close() 都会把自己打开过的部分收干净。
+    //
+    // 滚动条画在视口右侧、不抢内容宽度，所以出现/消失不会引起内容重排。
+    class ScrollArea {
+      public:
+        ScrollArea(Ui &ui, u8StringView label, float height) noexcept
+            : ui(ui), Id(ui.ctx().id(labelId(label))) {
+            rect_ = ui.ctx().placeItem(Vector2(ui.ctx().contentRegionWidth(), maximum(1.0f, height)));
+        }
+
+        ~ScrollArea() noexcept { close(); }
+
+        ScrollArea(const ScrollArea &) = delete;
+        ScrollArea &operator=(const ScrollArea &) = delete;
+
+        /// 关掉右侧滚动条（滚轮仍然可用）。
+        auto &&scrollbar(this auto &&self, bool enabled = true) noexcept {
+            self.ShowScrollbar = enabled;
+            return std::forward<decltype(self)>(self);
+        }
+
+        /// 打开滚动区域；返回 false 时内容不用声明。
+        bool begin() noexcept {
+            if (!Started) {
+                Started = true;
+                Opened = ui.ctx().beginScrollRegion(Id, rect_, ShowScrollbar);
+            }
+            return Opened;
+        }
+
+        /// 结束滚动区域。可以重复调用，析构时也会走一遍。
+        void close() noexcept {
+            if (Opened) {
+                ui.ctx().endScrollRegion();
+                Opened = false;
+            }
+        }
+
+        /// 这块区域占用的屏幕矩形。
+        auto rect() const noexcept -> Rect { return rect_; }
+
+        /// 区域 id，可用于 scrollOffset() / setScrollTarget()。
+        auto id() const noexcept -> Id { return Id; }
+
+        /// 当前滚动偏移（平滑之后）。
+        auto offset() const noexcept -> float { return ui.ctx().scrollOffset(Id); }
+
+      private:
+        Ui &ui;
+        Id Id;
+        Rect rect_;
+        bool ShowScrollbar = true;
+        bool Started = false;
+        bool Opened = false;
     };
 } // namespace ReZeroGui

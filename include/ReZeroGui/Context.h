@@ -52,6 +52,8 @@ namespace ReZeroGui {
     enum class ArrowDirection : std::uint8_t {
         Right,
         Down,
+        /// 朝上：下拉面板打开时用。
+        Up,
     };
     // WindowScope::position() 设置的窗口位置采用何种应用方式。
     //
@@ -77,6 +79,9 @@ namespace ReZeroGui {
         /// Negative means "not specified": the axis then keeps its current size
         /// (windowMinimumSize first, shrink wrapped to the contents afterwards).
         Vector2 size{-1.0f, -1.0f};
+        /// 内容高过这个高度就启用竖直滚动（窗口高度被截到这一上限）。
+        /// 负数表示不设上限：窗口继续收缩包裹内容，不会出现滚动条。
+        float maxHeight = -1.0f;
         bool hasPosition = false;
         PositionMode positionMode = PositionMode::FirstUseEver;
         Vector2 padding{-1.0f, -1.0f};
@@ -94,6 +99,8 @@ namespace ReZeroGui {
         Rect rect;
         Vector2 padding;
         Vector2 fixedSize{-1.0f, -1.0f};
+        /// 内容高度上限；负数表示窗口按内容收缩（不滚动）。
+        float maxHeight = -1.0f;
         bool hasTitleBar = true;
         bool movable = true;
         bool drawBackground = true;
@@ -105,6 +112,14 @@ namespace ReZeroGui {
         /// user is actually looking at when deciding who is covered by whom.
         std::uint32_t drawnFrame = 0;
         std::size_t clipDepth = 0;
+
+        // ---- 滚动（每帧重算，不跨帧保留） ----------------------------------------
+        /// 本帧布局生效的内容偏移（平滑之后）；滚动条手柄的位置也用它。
+        float scrollOffset = 0.0f;
+        /// 本帧算出的最大可滚动距离；0 表示内容没有超出窗口（不画滚动条）。
+        float scrollMaximum = 0.0f;
+        /// 本帧内容的完整高度（内容 + 上下 padding + 标题栏）。
+        float scrollContentHeight = 0.0f;
     };
 
     // 一个窗口在一帧里的登记：它在 `Windows` 里的下标、它的 id，以及它占用的命令区间。
@@ -263,12 +278,226 @@ namespace ReZeroGui {
                 ForegroundList.addTriangleFilled(Vector2(center.x - size, center.y - size * 0.5f),
                                                  Vector2(center.x + size, center.y - size * 0.5f),
                                                  Vector2(center.x, center.y + size * 0.5f), color);
+            } else if (direction == ArrowDirection::Up) {
+                ForegroundList.addTriangleFilled(Vector2(center.x - size, center.y + size * 0.5f),
+                                                 Vector2(center.x + size, center.y + size * 0.5f),
+                                                 Vector2(center.x, center.y - size * 0.5f), color);
             } else {
                 ForegroundList.addTriangleFilled(Vector2(center.x - size * 0.5f, center.y - size),
                                                  Vector2(center.x - size * 0.5f, center.y + size),
                                                  Vector2(center.x + size * 0.5f, center.y), color);
             }
         }
+
+        //===----------------------------------------------------------------------===//
+        // 竖直滚动
+        //===----------------------------------------------------------------------===//
+
+        // 一帧之内允许同时打开的滚动区域的最大嵌套深度。每个区域各占一层布局区域，
+        // 所以这个值必须小于 MaxLayoutDepth。
+        static constexpr std::size_t MaxScrollDepth = 8;
+
+        /// 开启一块可滚动的视口。
+        ///
+        /// 做三件事：把视口矩形推成裁剪区域（越界的内容画不出来、也点不到），让布局从视口顶端
+        /// 开始并整体上移本帧的滚动偏移，以及把区域登记到本帧的滚轮候选栈里。
+        ///
+        /// 只有返回 true 时才需要配对调用 endScrollRegion()。
+        auto beginScrollRegion(Id id, const Rect &viewport, bool withScrollbar = true) noexcept -> bool {
+            if (scrollDepth >= MaxScrollDepth) {
+                REZERO_ASSERT_MSG(false, "scroll regions nest too deeply");
+                return false;
+            }
+            // 视口整个落在父裁剪之外：内容和滚动条都看不见，什么都不用做。
+            if (!ForegroundList.currentClipRect().overlaps(viewport)) {
+                return false;
+            }
+
+            const bool pushedLayout =
+                pushLayoutArea(viewport.position(), Vector2(viewport.maxX(), viewport.y + ContentExtent));
+            if (!pushedLayout) {
+                REZERO_ASSERT_MSG(false, "scroll region: no room for another layout area");
+                return false;
+            }
+
+            ScrollStates::Slot &slot = state.scroll.slot(id, FrameIndex);
+            slot.target = clampFloat(slot.target, 0.0f, slot.maximum);
+            // 显示位置是平滑后的值，布局按它整体上移。
+            const float displayed = scrollDisplayed(id, slot.target);
+            currentLayoutContext().scroll = Vector2(0.0f, -displayed);
+
+            ForegroundList.pushClipRect(viewport);
+
+            ScrollRegionFrame &frame = scrollFrames[scrollDepth];
+            frame.id = id;
+            frame.viewport = viewport;
+            frame.offset = displayed;
+            frame.scrollbar = withScrollbar;
+            frame.clipDepth = ForegroundList.clipDepth();
+            frame.pushedLayout = true;
+            scrollDepth += 1;
+
+            // 鼠标在视口里就登记成滚轮候选：内层区域 begin 得更晚，自然压在上层，
+            // 于是"最内层获胜"由栈顶规则实现。
+            if (viewport.contains(Input.currentMousePosition())) {
+                pushWheelCandidate(id);
+            }
+            return true;
+        }
+
+        /// 结束一块滚动区域：量内容尺寸、钳制偏移、处理滚轮与滚动条，然后弹掉裁剪和布局。
+        void endScrollRegion() noexcept {
+            if (scrollDepth == 0) {
+                REZERO_ASSERT_MSG(false, "endScrollRegion() without a matching beginScrollRegion()");
+                return;
+            }
+            scrollDepth -= 1;
+            const ScrollRegionFrame frame = scrollFrames[scrollDepth];
+
+            const Vector2 contentSize =
+                frame.pushedLayout && hasLayout() ? currentLayoutContext().contentSize() : Vector2();
+            if (frame.pushedLayout) {
+                popLayoutArea();
+            }
+            REZERO_ASSERT(ForegroundList.clipDepth() == frame.clipDepth);
+            ForegroundList.popClipRect();
+
+            ScrollStates::Slot &slot = state.scroll.slot(frame.id, FrameIndex);
+            slot.maximum = maximum(0.0f, contentSize.y - frame.viewport.height);
+
+            // 滚轮：只有"鼠标下最内层、且确实能滚"的区域吃掉这一滚；吃不下（内容没超出）
+            // 就把候选留给外层区域。
+            if (wheelDepth > 0 && wheelCandidates[wheelDepth - 1] == frame.id) {
+                wheelDepth -= 1;
+                if (!wheelConsumed && slot.maximum > 0.0f) {
+                    const float wheel = Input.currentMouseWheel();
+                    if (wheel != 0.0f) {
+                        slot.target = clampFloat(slot.target - wheel * Style.scrollWheelStep, 0.0f, slot.maximum);
+                        wheelConsumed = true;
+                    }
+                }
+            }
+            slot.target = clampFloat(slot.target, 0.0f, slot.maximum);
+
+            if (frame.scrollbar && slot.maximum > 0.0f && Style.scrollbarSize > 0.0f) {
+                const ScrollbarParts parts =
+                    scrollbarParts(frame.viewport, frame.offset, slot.maximum, contentSize.y);
+                const Id barId = hashCombine(frame.id, Id(0x5C8022u));
+                const bool thumbHovered = isMouseHoveringRect(parts.thumb, barId);
+                const bool trackHovered = isMouseHoveringRect(parts.track, barId);
+                scrollbarBehavior(barId, parts, slot, thumbHovered, trackHovered);
+                drawScrollbar(ForegroundList, parts, thumbHovered, state.interaction.active == barId);
+            }
+        }
+
+        /// 某块滚动区域当前的偏移：本帧打开着时返回平滑后的实际值，
+        /// 否则返回它上次留下的目标值（区域消失后状态会被 endFrame() 扫掉，所以不会是陈年旧值）。
+        ///
+        /// 宿主可以用它做"跟随最后一行""滚到顶部"这类操作——写目标值见 setScrollTarget()。
+        auto scrollOffset(Id id) const noexcept -> float {
+            for (std::size_t index = 0; index < scrollDepth; index += 1) {
+                if (scrollFrames[index].id == id) {
+                    return scrollFrames[index].offset;
+                }
+            }
+            const ScrollStates::Slot *slot = state.scroll.find(id);
+            return slot != nullptr ? slot->target : 0.0f;
+        }
+
+        /// 把某块滚动区域的目标位置设成 \p value（会被钳制到 [0, 内容高 - 视口高]）。
+        void setScrollTarget(Id id, float value) noexcept {
+            ScrollStates::Slot &slot = state.scroll.slot(id, FrameIndex);
+            slot.target = clampFloat(value, 0.0f, slot.maximum);
+        }
+
+        /// 滚动偏移的显示值：目标值走 AnimationState 平滑，避免滚轮一格一格地跳。
+        ///
+        /// 布局里的滚动区域、窗口和覆盖层上的滚动列表（下拉面板）都用它，保证平滑行为一致。
+        auto scrollDisplayed(Id id, float target) noexcept -> float {
+            return state.animations.advance(hashCombine(id, Id(0x5C8011u)), target, Style.scrollSmoothing,
+                                            FrameDelta, FrameIndex);
+        }
+
+        /// 不在布局栈里的滚动消费者（下拉面板这类覆盖层内容）用它吃掉本帧的滚轮。
+        ///
+        /// 只有滚轮还没被别人吃掉、并且 \p maximum 大于 0 时才生效：返回这一滚要移动多少像素
+        /// （向下为正，直接加到偏移上）；否则返回 0，滚轮留给别人。
+        auto takeWheelScroll(float maximum) noexcept -> float {
+            if (wheelConsumed || maximum <= 0.0f) {
+                return 0.0f;
+            }
+            const float wheel = Input.currentMouseWheel();
+            if (wheel == 0.0f) {
+                return 0.0f;
+            }
+            wheelConsumed = true;
+            return -wheel * Style.scrollWheelStep;
+        }
+
+        // 竖直滚动条的几何：轨道、手柄，以及手柄能移动的距离。
+        struct ScrollbarParts {
+            Rect track;
+            Rect thumb;
+            float travel = 0.0f;
+        };
+
+        /// 按视口、偏移和内容高度算出滚动条的两块矩形。
+        auto scrollbarParts(const Rect &viewport, float offset, float maxOffset, float contentHeight) const noexcept
+            -> ScrollbarParts {
+            ScrollbarParts parts;
+            const float thickness = maximum(1.0f, Style.scrollbarSize);
+            const float inset = maximum(0.0f, Style.scrollbarInset);
+            const float trackHeight = maximum(1.0f, viewport.height - inset * 2.0f);
+            parts.track = Rect(viewport.maxX() - thickness - inset, viewport.y + inset, thickness, trackHeight);
+
+            const float ratio = contentHeight > 0.0f ? clampFloat(viewport.height / contentHeight, 0.0f, 1.0f) : 1.0f;
+            const float thumbHeight =
+                clampFloat(trackHeight * ratio, minimum(Style.scrollbarMinThumb, trackHeight), trackHeight);
+            parts.travel = maximum(0.0f, trackHeight - thumbHeight);
+            const float t = maxOffset > 0.0f ? clampFloat(offset / maxOffset, 0.0f, 1.0f) : 0.0f;
+            parts.thumb = Rect(parts.track.x, parts.track.y + parts.travel * t, thickness, thumbHeight);
+            return parts;
+        }
+
+        /// 滚动条的鼠标交互。命中由调用方先算好：布局里的滚动条用 isMouseHoveringRect()
+        /// （受裁剪和窗口遮挡约束），覆盖层上的滚动列表（下拉面板）直接按矩形判断。
+        void scrollbarBehavior(Id barId, const ScrollbarParts &parts, ScrollStates::Slot &slot, bool thumbHovered,
+                               bool trackHovered) noexcept {
+            if (Input.isMouseClicked(Input::MouseButton::Left)) {
+                if (thumbHovered) {
+                    claimMouse(barId);
+                    slot.grabOffset = Input.currentMousePosition().y - parts.thumb.y;
+                } else if (trackHovered) {
+                    // 点轨道空白处：手柄跳到点击位置，按住还能接着拖。
+                    claimMouse(barId);
+                    slot.grabOffset = parts.thumb.height * 0.5f;
+                    scrollbarDrag(parts, slot);
+                }
+            }
+            if (state.interaction.active == barId) {
+                if (Input.isMouseDown(Input::MouseButton::Left)) {
+                    holdMouse(barId);
+                    scrollbarDrag(parts, slot);
+                } else {
+                    releaseMouse();
+                }
+            }
+        }
+
+        void drawScrollbar(DrawList &list, const ScrollbarParts &parts, bool hovered, bool active) noexcept {
+            const Pixel trackColor = Style.pixel(PixelIndex::ScrollbarBackground);
+            if (trackColor.a > 0.0f) {
+                list.addRectFilled(parts.track.position(), parts.track.maxPoint(), trackColor, Style.scrollbarRounding);
+            }
+            Pixel grab = Style.pixel(PixelIndex::ScrollbarGrab);
+            if (active) {
+                grab = Style.pixel(PixelIndex::ScrollbarGrabActive);
+            } else if (hovered) {
+                grab = Style.pixel(PixelIndex::ScrollbarGrabHovered);
+            }
+            list.addRectFilled(parts.thumb.position(), parts.thumb.maxPoint(), grab, Style.scrollbarRounding);
+        }
+
         bool beginWindow(const WindowParams &params) noexcept {
             if (params.openState != nullptr && !*params.openState) {
                 return false;
@@ -334,6 +563,7 @@ namespace ReZeroGui {
             } else if (params.hasCollapsed) {
                 window.collapsed = params.collapsed;
             }
+            window.maxHeight = params.maxHeight;
 
             WindowGeometry geometry = windowGeometry(window);
 
@@ -437,7 +667,31 @@ namespace ReZeroGui {
             // 因此，这个标志会控制当前窗口在本帧剩余时间里的内容处理；如果一个窗口嵌套在已折叠的窗口中，它也会随之保持不可交互的状态。
             window.skipItems = geometry.skipItems;
 
+            // ---- 竖直滚动 --------------------------------------------------------
+            //
+            // 窗口高度依赖内容高度，而滚动又依赖窗口高度，所以这里用"上一帧定下的窗口矩形"当视口：
+            // 布局按上一帧的偏移整体上移，帧末再按本帧内容重新钳制。内容没有超出窗口时，
+            // 偏移恒为 0，行为与不滚动时完全一样。
+            const Id scrollId = hashCombine(window.id, Id(0x5C7001u));
+            window.scrollOffset = 0.0f;
+            window.scrollMaximum = 0.0f;
+            if (!window.collapsed) {
+                ScrollStates::Slot &scrollSlot = state.scroll.slot(scrollId, FrameIndex);
+                scrollSlot.target = clampFloat(scrollSlot.target, 0.0f, scrollSlot.maximum);
+                window.scrollOffset = scrollDisplayed(scrollId, scrollSlot.target);
+            }
+
             const bool pushedLayout = pushLayoutArea(geometry.contentMin, geometry.contentMax);
+            if (pushedLayout) {
+                currentLayoutContext().scroll = Vector2(0.0f, -window.scrollOffset);
+            }
+            // 鼠标在这个窗口身上（且没被别的窗口盖住）：窗口是本帧滚轮的候选。
+            // 它内部再有滚动区域的话，那些区域 begin 得更晚，会自然地压在它上面。
+            // 只有真的压入了布局层才登记——endWindow() 里那段滚动收尾也是同一个条件，两边必须成对。
+            if (pushedLayout && !window.collapsed && geometry.body.contains(Input.currentMousePosition()) &&
+                !windowIsCovered(window.id, Input.currentMousePosition())) {
+                pushWheelCandidate(scrollId);
+            }
             // 到这里这个窗口才算"打开"：登记它，并把作用域深度加一。登记要留到帧末（重排要用），
             // 而深度只表示此刻打开了几个窗口。
             WindowFrames.push_back({.id = window.id,
@@ -476,15 +730,58 @@ namespace ReZeroGui {
                 popLayoutArea();
             }
 
+            // 内容完整高度：内容 + 上下 padding + 标题栏。它和窗口最终高度之差就是可滚动距离。
+            const float fullContentHeight = contentSize.y + window.padding.y * 2.0f + titleBarHeight;
             if (window.collapsed) {
                 window.rect.height = titleBarHeight;
+                window.scrollMaximum = 0.0f;
             } else {
                 if (window.fixedSize.x < 0.0f) {
                     window.rect.width = maximum(Style.windowMinimumSize.x, contentSize.x + window.padding.x * 2.0f);
                 }
                 if (window.fixedSize.y < 0.0f) {
-                    window.rect.height =
-                        maximum(Style.windowMinimumSize.y, contentSize.y + window.padding.y * 2.0f + titleBarHeight);
+                    float height = maximum(Style.windowMinimumSize.y, fullContentHeight);
+                    // maxHeight 是宿主给的上限：内容超过它就截断，多出来的部分靠滚动看。
+                    if (window.maxHeight > 0.0f) {
+                        height = minimum(height, maximum(Style.windowMinimumSize.y, window.maxHeight));
+                    }
+                    window.rect.height = height;
+                }
+                window.scrollContentHeight = fullContentHeight;
+                window.scrollMaximum = maximum(0.0f, fullContentHeight - window.rect.height);
+            }
+
+            // 帧末的滚动收尾：按本帧内容钳制目标值、处理滚轮、画滚动条。
+            // 这些都发生在 body 裁剪之内，滚动条因此会被窗口边界裁住。
+            if (!window.collapsed && frame.pushedLayout) {
+                const Id scrollId = hashCombine(window.id, Id(0x5C7001u));
+                ScrollStates::Slot &slot = state.scroll.slot(scrollId, FrameIndex);
+                slot.maximum = window.scrollMaximum;
+                // 滚轮：窗口是它内部滚动区域的"外层"，所以只有在自己仍是栈顶（内部区域没吃）时才处理。
+                if (wheelDepth > 0 && wheelCandidates[wheelDepth - 1] == scrollId) {
+                    wheelDepth -= 1;
+                    if (!wheelConsumed && slot.maximum > 0.0f) {
+                        const float wheel = Input.currentMouseWheel();
+                        if (wheel != 0.0f) {
+                            slot.target = clampFloat(slot.target - wheel * Style.scrollWheelStep, 0.0f, slot.maximum);
+                            wheelConsumed = true;
+                        }
+                    }
+                }
+                slot.target = clampFloat(slot.target, 0.0f, slot.maximum);
+
+                if (slot.maximum > 0.0f && Style.scrollbarSize > 0.0f) {
+                    const WindowGeometry finalGeometry = windowGeometry(window);
+                    // 滚动条贴在内容区右侧：不抢内容宽度，出现/消失不会引起重排。
+                    const Rect viewport(finalGeometry.body.x, finalGeometry.contentMin.y, finalGeometry.body.width,
+                                        maximum(1.0f, finalGeometry.body.maxY() - finalGeometry.contentMin.y));
+                    const ScrollbarParts parts =
+                        scrollbarParts(viewport, window.scrollOffset, slot.maximum, window.scrollContentHeight);
+                    const Id barId = hashCombine(window.id, Id(0x5C7002u));
+                    const bool thumbHovered = isMouseHoveringRect(parts.thumb, barId);
+                    const bool trackHovered = isMouseHoveringRect(parts.track, barId);
+                    scrollbarBehavior(barId, parts, slot, thumbHovered, trackHovered);
+                    drawScrollbar(ForegroundList, parts, thumbHovered, state.interaction.active == barId);
                 }
             }
             REZERO_ASSERT(ForegroundList.clipDepth() == window.clipDepth);
@@ -610,11 +907,14 @@ namespace ReZeroGui {
             return result;
         }
 
-        /// Builds the glyph atlas once and uploads it as a texture.
+        /// Builds the glyph atlas texture once.
         ///
         /// The atlas is rasterized at the style's font size, so the value of
         /// Style::fontSize on the first frame decides the glyph resolution;
         /// changing it later only moves layout around.
+        ///
+        /// 字形是**按需加载**的：第一次创建纹理时图集里只有预加载的那一段，之后每出现
+        /// 新字形都会由 updateFontTexture() 整张重传（固定尺寸，数据指针不变）。
         void ensureFontAtlas() noexcept {
             if (fontTexture != InvalidTexture) {
                 return;
@@ -624,8 +924,38 @@ namespace ReZeroGui {
             if (image == nullptr) {
                 return;
             }
-            fontTexture = textureList.createTexture(image->width, image->height,
-                                                    reinterpret_cast<const std::uint8_t *>(image->data()));
+            const std::uint8_t *pixels = reinterpret_cast<const std::uint8_t *>(image->data());
+            if (pixels == nullptr) {
+                return;
+            }
+            fontTexture = textureList.createTexture(image->width, image->height, pixels);
+            // 创建时已经带上了当时图集的内容（含预加载的字形）。
+            fontTextureRevision = Atlas.revision();
+        }
+
+        /// 图集里出现了新字形时，把整张纹理重新传一次。
+        ///
+        /// 图集是固定尺寸的，`Image` 的像素指针从头到尾不变，所以"借用指针"的约定依然成立：
+        /// 后端在设备重建后重新创建纹理时读到的也是同一块、且是最新的数据。
+        /// 更新命令带版本号，因此同一条命令在之后每帧重放时会被后端直接跳过。
+        void updateFontTexture() noexcept {
+            if (fontTexture == InvalidTexture) {
+                return;
+            }
+            const std::uint32_t revision = Atlas.revision();
+            if (revision == fontTextureRevision) {
+                return;
+            }
+            const ReZeroTrueType::Image *image = Atlas.atlasImage(Atlas.defaultFont());
+            if (image == nullptr) {
+                return;
+            }
+            const std::uint8_t *pixels = reinterpret_cast<const std::uint8_t *>(image->data());
+            if (pixels == nullptr) {
+                return;
+            }
+            textureList.updateTexture(fontTexture, pixels, revision);
+            fontTextureRevision = revision;
         }
 
         auto calculateTextSize(u8StringView text, FontId font = InvalidFont, float maxLineWidth = 0.0f) const noexcept
@@ -795,6 +1125,43 @@ namespace ReZeroGui {
             return geometry;
         }
 
+        // ---- 滚动的内部实现 ------------------------------------------------------
+
+        // 滚动区域的布局区域高度上限：内容可以任意长，这个值只是"没有上限"的写法。
+        // place() 本身不裁剪，所以它只影响 availableWidth() 之外的语义表达。
+        static constexpr float ContentExtent = 32000.0f;
+
+        // 本帧滚轮候选栈的容量：窗口一层 + 嵌套滚动区域各一层。
+        static constexpr std::size_t MaxWheelCandidates = 16;
+
+        // 一块滚动区域在一帧里的登记。begin/end 之间必须严格配对，end 时按它弹掉裁剪和布局。
+        struct ScrollRegionFrame {
+            Id id = 0;
+            Rect viewport;
+            /// 本帧布局实际使用的偏移（平滑之后）；滚动条手柄的位置也按它算。
+            float offset = 0.0f;
+            std::size_t clipDepth = 0;
+            bool scrollbar = true;
+            bool pushedLayout = false;
+        };
+
+        void pushWheelCandidate(Id id) noexcept {
+            if (wheelDepth >= MaxWheelCandidates) {
+                REZERO_ASSERT_MSG(false, "too many nested scroll candidates");
+                return;
+            }
+            wheelCandidates[wheelDepth] = id;
+            wheelDepth += 1;
+        }
+
+        /// 把手柄拖到鼠标所在位置。
+        void scrollbarDrag(const ScrollbarParts &parts, ScrollStates::Slot &slot) noexcept {
+            const float travel = maximum(1.0f, parts.travel);
+            const float t = clampFloat((Input.currentMousePosition().y - parts.track.y - slot.grabOffset) / travel, 0.0f,
+                                       1.0f);
+            slot.target = t * slot.maximum;
+        }
+
       public:
         /// 一帧的开始：清掉上一帧已被渲染器消费掉的数据，并把本帧的登记表、布局深度和 arena
         /// 归零；同时用上一帧的布局判断光标下是哪个窗口（顺带处理"点击置顶"）。
@@ -833,6 +1200,11 @@ namespace ReZeroGui {
 
             layoutDepth = 0;
 
+            // 滚轮仲裁每帧重来：谁在鼠标下、这一滚归谁，都由本帧的声明顺序重新决定。
+            scrollDepth = 0;
+            wheelDepth = 0;
+            wheelConsumed = false;
+
             // Resolve which window sits under the cursor using last frame's layout;
             // windows declared later in a frame are considered on top.
             hoveredWindowId = InvalidId;
@@ -866,6 +1238,9 @@ namespace ReZeroGui {
             Arena.reset();
 
             keyboardCapture = false;
+
+            // 一次性宽度只在本帧内有效：没被任何控件消费掉的话，不带到下一帧。
+            nextItemWidth = 0.0f;
         }
 
         /// 一帧的结束：清掉本帧没出现过的属主留下的过期状态（焦点、弹窗、按键监听、鼠标归属、
@@ -875,11 +1250,18 @@ namespace ReZeroGui {
         /// （WindowScope 的析构会 endWindow()，那要用本帧的登记表）。
         void endFrame() noexcept {
             REZERO_ASSERT_MSG(frameOpen, "endFrame() without a matching beginFrame()");
+            // 每个 beginScrollRegion() 都必须有配对的 end，否则它的裁剪和布局层会一直压着，
+            // 而滚轮候选栈也说明还有区域没关。
+            REZERO_ASSERT_MSG(scrollDepth == 0, "a scroll region was not closed before endFrame()");
+            REZERO_ASSERT_MSG(wheelDepth == 0, "the wheel candidate stack is unbalanced");
             frameOpen = false;
 
             state.endFrame(FrameIndex);
 
             reorderWindowGeometry();
+
+            // 本帧画过的新字符已经进了图集：整张重传一次（同一条命令之后会重放但被跳过）。
+            updateFontTexture();
 
             drawData.background = &BackgroundList;
             drawData.foreground = &ForegroundList;
@@ -1020,6 +1402,31 @@ namespace ReZeroGui {
         auto contentRegionWidth() const noexcept -> float {
             return hasLayout() ? currentLayoutContext().availableWidth() : 0.0f;
         }
+
+        /// 指定"下一个吃整行的控件"占多宽（相当于 ImGui 的 SetNextItemWidth）。
+        ///
+        /// 只对撑满整行的控件生效：slider、combo、inputText、progressBar（以及它们内部
+        /// "占满剩余宽度"的那一段）。button 请继续用 width() / fillWidth()；
+        /// separator、ScrollArea 这类不受影响，也不会消费这个值。
+        ///
+        /// 一次有效：控件通过 itemWidth() 读走之后清零，下一帧 beginFrame() 也会清零。
+        /// 传入的值会和同一行的剩余宽度取较小者，不会把控件推出内容区。
+        void setNextItemWidth(float width) noexcept { nextItemWidth = width > 0.0f ? width : 0.0f; }
+
+        /// 控件查询"自己该多宽"的入口：一次性宽度优先，否则就是整行剩余宽度。
+        ///
+        /// 读一次就把一次性值消费掉——所以它只在控件的构建函数里调用一次，别在测量/绘制
+        /// 中间反复读。没有设置过 setNextItemWidth() 时返回 contentRegionWidth()，
+        /// 行为和以前完全一致。
+        auto itemWidth() noexcept -> float {
+            const float available = contentRegionWidth();
+            if (nextItemWidth > 0.0f) {
+                const float width = minimum(nextItemWidth, available);
+                nextItemWidth = 0.0f;
+                return width;
+            }
+            return available;
+        }
         DrawList &drawList() noexcept { return ForegroundList; }
 
         Style &style() noexcept { return Style; }
@@ -1086,6 +1493,8 @@ namespace ReZeroGui {
 
         FontAtlas Atlas;
         TextureId fontTexture = InvalidTexture;
+        /// 字体纹理已经上传到的图集版本；见 updateFontTexture()。
+        std::uint32_t fontTextureRevision = 0;
 
         /// beginFrame() 每帧把它归零，块链复用，所以稳态下每帧零分配。
         FrameArena Arena;
@@ -1095,7 +1504,19 @@ namespace ReZeroGui {
         Array<LayoutContext, MaxLayoutDepth> layoutStack{};
         std::size_t layoutDepth = 0;
 
+        /// 本帧还开着的滚动区域（严格嵌套，begin/end 配对）。
+        Array<ScrollRegionFrame, MaxScrollDepth> scrollFrames{};
+        std::size_t scrollDepth = 0;
+
+        /// 本帧滚轮的候选栈：按 begin 顺序压入，end 时从栈顶弹。栈顶 = 鼠标下最内层的可滚区域。
+        Array<Id, MaxWheelCandidates> wheelCandidates{};
+        std::size_t wheelDepth = 0;
+        /// 这一帧的滚轮已经被某个区域吃掉；beginFrame 每帧清零。
+        bool wheelConsumed = false;
+
         bool keyboardCapture = false;
+        /// setNextItemWidth() 设置的一次性宽度；被 itemWidth() 读走或帧结束清零。
+        float nextItemWidth = 0.0f;
         DrawData drawData;
 
         std::uint32_t FrameIndex = 0;

@@ -130,6 +130,95 @@ namespace ReZeroGui {
         std::uint32_t frame = 0;
     };
 
+    // 一块可滚动区域的状态：滚动目标值、内容允许的最大偏移，以及拖动滚动条时手柄内的抓取点。
+    //
+    // 和 AnimationState 一样是一张按 id 索引的定长表：滚动状态必须跨帧存活，而且要能被
+    // endFrame() 按帧号扫掉——控件消失之后，它的滚动位置不应该一直占着一个槽。
+    // 显示位置（平滑后的值）不在这里存：它走 AnimationState，这里只保留目标值。
+    class ScrollStates {
+      public:
+        struct Slot {
+            Id id = InvalidId;
+            // 滚动目标（向下为正），由滚轮、滚动条拖动和宿主共同决定。
+            float target = 0.0f;
+            // 内容高过视口时允许的最大偏移；每帧由内容尺寸重新算。
+            float maximum = 0.0f;
+            // 正在拖动滚动条时，鼠标相对手柄顶端的偏移（像素）。
+            float grabOffset = 0.0f;
+            // 最后一次被访问的帧号；见 sweep()。
+            std::uint32_t frame = 0;
+        };
+
+        static constexpr std::size_t Capacity = 64;
+
+      public:
+        // 取 id 对应的槽位，没有就分配一个；同时把它标记为"本帧访问过"。
+        auto slot(Id id, std::uint32_t frameIndex) noexcept -> Slot & {
+            std::size_t freeIndex = Capacity;
+            for (std::size_t index = 0; index < Capacity; index += 1) {
+                Slot &candidate = Slots[index];
+                if (candidate.id == id) {
+                    candidate.frame = frameIndex;
+                    return candidate;
+                }
+                if (freeIndex == Capacity && candidate.id == InvalidId) {
+                    freeIndex = index;
+                }
+            }
+            if (freeIndex < Capacity) {
+                Slot &candidate = Slots[freeIndex];
+                candidate.id = id;
+                candidate.target = 0.0f;
+                candidate.maximum = 0.0f;
+                candidate.grabOffset = 0.0f;
+                candidate.frame = frameIndex;
+                return candidate;
+            }
+            REZERO_ASSERT_MSG(false, "scroll state store is full");
+            // 满了就退化成"每次都是新区域"：目标值从 0 开始，至少不会写坏别人的槽。
+            static Slot fallback;
+            fallback.id = id;
+            fallback.target = 0.0f;
+            fallback.maximum = 0.0f;
+            fallback.grabOffset = 0.0f;
+            fallback.frame = frameIndex;
+            return fallback;
+        }
+
+        // 找出 id 对应的槽位，找不到（或不是本帧访问的）返回 nullptr，不分配。
+        auto find(Id id) noexcept -> Slot * {
+            for (Slot &candidate : Slots) {
+                if (candidate.id == id) {
+                    return &candidate;
+                }
+            }
+            return nullptr;
+        }
+
+        auto find(Id id) const noexcept -> const Slot * {
+            for (const Slot &candidate : Slots) {
+                if (candidate.id == id) {
+                    return &candidate;
+                }
+            }
+            return nullptr;
+        }
+
+        void sweep(std::uint32_t frameIndex) noexcept {
+            for (Slot &candidate : Slots) {
+                if (candidate.id != InvalidId && candidate.frame != frameIndex) {
+                    candidate.id = InvalidId;
+                    candidate.target = 0.0f;
+                    candidate.maximum = 0.0f;
+                    candidate.grabOffset = 0.0f;
+                }
+            }
+        }
+
+      private:
+        Array<Slot, Capacity> Slots;
+    };
+
     /// Everything that has to outlive a frame, grouped by what owns it.
     struct PersistentState {
         AnimationState animations;
@@ -137,12 +226,13 @@ namespace ReZeroGui {
         PopupState popup;
         KeyBindState keyBind;
         InteractionState interaction;
+        ScrollStates scroll;
 
         // 清除所有在 frameIndex 对应帧中未被访问的状态，
         // 防止控件停止被声明后，仍然遗留过期的焦点、弹出窗口、按键绑定或鼠标归属。
         //
-        // animations.sweep() 则是针对动画状态表实现的同一套清理规则。
-        // 所有五类状态都在这里统一清理，而不是将清理逻辑分散到帧结束流程的各个位置。
+        // animations.sweep() / scroll.sweep() 则是针对那两张定长表实现的同一套清理规则。
+        // 所有状态都在这里统一清理，而不是将清理逻辑分散到帧结束流程的各个位置。
         void endFrame(std::uint32_t frameIndex) noexcept {
             if (textEdit.focused != InvalidId && textEdit.frame != frameIndex) {
                 textEdit.focused = InvalidId;
@@ -158,6 +248,7 @@ namespace ReZeroGui {
                 interaction.active = InvalidId;
             }
             animations.sweep(frameIndex);
+            scroll.sweep(frameIndex);
         }
     };
 

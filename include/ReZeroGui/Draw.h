@@ -28,6 +28,11 @@ namespace ReZeroGui {
         TextureId handle = InvalidTexture;
         TextureDescription desc;
         const std::uint8_t *pixels = nullptr; // RGBA8
+        /// 内容版本号：UpdateTexture 用它去重。
+        ///
+        /// 资源命令是**常驻**的（每帧重放），所以更新命令不能"重放就重传"——后端记下每个
+        /// 纹理已经上传到的版本，版本相同的更新命令直接跳过。CreateTexture 恒为 0。
+        std::uint32_t revision = 0;
     };
 
     struct textureCommandList {
@@ -57,6 +62,23 @@ namespace ReZeroGui {
                 return InvalidTexture;
             }
             return command.handle;
+        }
+
+        /// 请求用 \p rgba 覆盖整张纹理的内容（尺寸必须和创建时一致）。
+        ///
+        /// \p revision 是内容版本号：后端只会处理比"已上传版本"更新的命令，因此同一条
+        /// 更新命令在之后每帧重放时都是空操作。字体的按需图集就是靠它把"有新字形"的帧
+        /// 变成一次整张重传，而不会每帧都传。
+        void updateTexture(TextureId handle, const std::uint8_t *rgba, std::uint32_t revision) noexcept {
+            if (handle == InvalidTexture || rgba == nullptr) {
+                return;
+            }
+            ResourceCmd command;
+            command.type = ResourceCmdType::UpdateTexture;
+            command.handle = handle;
+            command.pixels = rgba;
+            command.revision = revision;
+            textureList.push_back(command);
         }
 
         /// Queues the release of a texture previously handed out by createTexture.

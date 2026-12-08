@@ -99,7 +99,10 @@ namespace ReZeroGui {
 
         /// Re-uploads the pixels of an existing texture. The texture must have been
         /// created with the same dimensions.
-        bool updateTexture(TextureId handle, const std::uint8_t *rgba) noexcept {
+        ///
+        /// \p revision 是内容版本号：比已上传版本旧（或相同）的更新直接跳过，
+        /// 所以常驻的更新命令在之后每帧重放时都是空操作。
+        bool updateTexture(TextureId handle, const std::uint8_t *rgba, std::uint32_t revision) noexcept {
             TextureRecord *record = textureFor(handle);
             if (record == nullptr || record->texture == nullptr || Device == nullptr || rgba == nullptr) {
                 return false;
@@ -107,7 +110,14 @@ namespace ReZeroGui {
             if (record->width == 0 || record->height == 0) {
                 return false;
             }
-            return uploadPixels(*record, rgba);
+            if (record->uploadedRevision == revision) {
+                return true;
+            }
+            if (!uploadPixels(*record, rgba)) {
+                return false;
+            }
+            record->uploadedRevision = revision;
+            return true;
         }
 
         /// Releases the device texture behind `handle`, leaving the slot empty.
@@ -128,7 +138,7 @@ namespace ReZeroGui {
                     ensureTexture(command.handle, command.desc.width, command.desc.height, command.pixels);
                     break;
                 case ResourceCmdType::UpdateTexture:
-                    updateTexture(command.handle, command.pixels);
+                    updateTexture(command.handle, command.pixels, command.revision);
                     break;
                 case ResourceCmdType::DestroyTexture:
                     destroyTexture(command.handle);
@@ -175,6 +185,8 @@ namespace ReZeroGui {
             IDirect3DTexture9 *texture{nullptr};
             std::uint32_t width{0};
             std::uint32_t height{0};
+            /// 已经上传到的内容版本；见 updateTexture() 的说明。
+            std::uint32_t uploadedRevision{0};
         };
 
         struct VertexConstants {
