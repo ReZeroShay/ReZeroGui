@@ -98,6 +98,12 @@ namespace ReZeroGui {
     struct PopupState {
         Id id = InvalidId;
         Rect bounds;
+        /// 宿主提供的开关指针：点外部 / Esc 时由 Context 置 false。
+        bool *open = nullptr;
+        /// 打开期间是否吞掉面板外的鼠标输入。
+        bool modal = true;
+        bool dismissOnOutside = true;
+        bool dismissOnEscape = true;
 
         // 弹出窗口最后一次被声明时所在的帧。
         // endFrame() 会关闭其对应控件已经消失的弹出窗口。
@@ -110,6 +116,72 @@ namespace ReZeroGui {
         // 正在监听按键的控件最后一次被声明时所在的帧。
         // 如果该控件消失，就不能让它继续占用键盘输入。
         std::uint32_t frame = 0;
+    };
+
+    /// 上一帧解析出来的交互结果。
+    ///
+    /// 延迟布局之后，控件在声明期拿不到本帧矩形，因此 .clicked() / .hovered() 这类
+    /// 轮询式查询只能返回上一帧的结果；主路径是 onClick / onChange 回调。
+    struct InteractionSnapshot {
+        bool hovered = false;
+        bool held = false;
+        bool clicked = false;
+    };
+
+    /// 按控件 ID 索引的交互结果表，规则与 AnimationState 相同：按帧号扫掉消失的控件。
+    class InteractionStore {
+        struct Entry {
+            Id id = InvalidId;
+            std::uint32_t frame = 0;
+            InteractionSnapshot value;
+        };
+
+        static constexpr std::size_t Capacity = 256;
+
+      public:
+        void set(Id id, InteractionSnapshot value, std::uint32_t frame) noexcept {
+            if (id == InvalidId) {
+                return;
+            }
+            std::size_t freeIndex = Capacity;
+            for (std::size_t index = 0; index < Capacity; index += 1) {
+                Entry &entry = Entries[index];
+                if (entry.id == id) {
+                    entry.value = value;
+                    entry.frame = frame;
+                    return;
+                }
+                if (freeIndex == Capacity && entry.id == InvalidId) {
+                    freeIndex = index;
+                }
+            }
+            if (freeIndex < Capacity) {
+                Entry &entry = Entries[freeIndex];
+                entry.id = id;
+                entry.value = value;
+                entry.frame = frame;
+            }
+        }
+
+        auto get(Id id) const noexcept -> InteractionSnapshot {
+            for (const Entry &entry : Entries) {
+                if (entry.id == id && id != InvalidId) {
+                    return entry.value;
+                }
+            }
+            return InteractionSnapshot{};
+        }
+
+        void sweep(std::uint32_t frame) noexcept {
+            for (Entry &entry : Entries) {
+                if (entry.id != InvalidId && entry.frame != frame) {
+                    entry.id = InvalidId;
+                }
+            }
+        }
+
+      private:
+        Array<Entry, Capacity> Entries;
     };
 
     // 当前拥有鼠标操作权的对象。
@@ -145,6 +217,10 @@ namespace ReZeroGui {
             float maximum = 0.0f;
             // 正在拖动滚动条时，鼠标相对手柄顶端的偏移（像素）。
             float grabOffset = 0.0f;
+            // 上一帧的视口矩形：滚轮归属要用它判断鼠标在哪个滚动区域里（布局按本帧
+            // 求解出来的尺寸，指针位置却只能对照上一帧的矩形）。
+            Rect viewport;
+            bool viewportValid = false;
             // 最后一次被访问的帧号；见 sweep()。
             std::uint32_t frame = 0;
         };
@@ -227,6 +303,9 @@ namespace ReZeroGui {
         KeyBindState keyBind;
         InteractionState interaction;
         ScrollStates scroll;
+        InteractionStore interactions;
+        /// 内置控件（combo / keybind）自己打开的弹窗 owner；点外部关闭时由 Context 清空。
+        Id openPopup = InvalidId;
 
         // 清除所有在 frameIndex 对应帧中未被访问的状态，
         // 防止控件停止被声明后，仍然遗留过期的焦点、弹出窗口、按键绑定或鼠标归属。
@@ -243,12 +322,14 @@ namespace ReZeroGui {
             if (popup.id != InvalidId && popup.frame != frameIndex) {
                 popup.id = InvalidId;
                 popup.bounds = Rect();
+                popup.open = nullptr;
             }
             if (interaction.active != InvalidId && interaction.frame != frameIndex) {
                 interaction.active = InvalidId;
             }
             animations.sweep(frameIndex);
             scroll.sweep(frameIndex);
+            interactions.sweep(frameIndex);
         }
     };
 
