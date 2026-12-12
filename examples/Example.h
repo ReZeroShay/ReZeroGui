@@ -1,6 +1,4 @@
-#include "ReZeroGui/Context.h"
 #include <chrono>
-#include <cstdio>
 #include <ReZeroGui/ReZeroGui.h>
 
 using namespace ReZeroGui;
@@ -134,9 +132,7 @@ inline void drawDemo(Ui &ui) {
 
 inline void drawDemo2(Ui &ui) {
     ui.text(u8"hello world");
-    if (ui.button(u8"Click me").width(Sizing::grow()).onClick([](Ui &) { clickCount += 1; }).clicked()) {
-        std::fprintf(stderr, "button clicked\n");
-    }
+    ui.button(u8"Click me").width(Sizing::grow()).onClick([](Ui &) { clickCount += 1; });
     // 顺序就是声明顺序：先放文字、再放指示器，就是“文字在左”。
     {
         auto row = ui.row({.gap = 6.0f, .alignY = Align::Center}).toggle(u8"Power1##power", &labelIdEnabled);
@@ -157,8 +153,8 @@ inline void drawDemo2(Ui &ui) {
     // 标签在左、按钮在右：行容器负责分布，按钮不再需要手算剩余宽度。
     {
         auto row = ui.row({.gap = 8.0f, .alignX = Align::SpaceBetween, .alignY = Align::Center});
-        ui.text(u8"stretch toggle");
-        ui.button(u8"reset").width(Sizing::fixed(90.0f)).onClick([](Ui &) { clickCount = 0; });
+        ui.text(u8"reset");
+        ui.button(u8"reset##resetButton").width(Sizing::fixed(90.0f)).onClick([](Ui &) { clickCount = 0; });
     }
 }
 
@@ -209,30 +205,33 @@ inline void showFPS(Context &ctx, uint32_t &frameCount) {
 
 inline void showExample(Context &ctx) {
     syncTheme(ctx);
-    {
-        WindowScope panel(ctx, u8"ReZeroGui");
-        panel.position(40.0f, 40.0f).show(&drawDemo);
-    }
-    {
-        ctx.style().frameRounding = 0;
-        ctx.style().frameBorderSize = 0;
-        ctx.style().windowBorderSize = 0;
 
-        WindowScope panel(ctx, u8"Demo");
-        panel.position(400.0f, 400.0f).show(drawDemo2);
-    }
-    {
-        WindowScope panel(ctx, u8"Labels##labels");
-        panel.position(760.0f, 40.0f).show(drawLabelIdDemo);
-    }
-    {
-        WindowScope panel(ctx, u8"Log##logWindow");
-        panel.position(760.0f, 470.0f).maxHeight(240.0f).show([](Ui &ui) {
-            for (int index = 0; index < 60; ++index) {
-                ui.text(u8"entry {}", index);
-            }
-        });
-    }
+    WindowScope main(ctx, u8"ReZeroGui");
+    main.position(40.0f, 40.0f).show(&drawDemo);
+
+    // 这一个窗口演示"关掉圆角和边框"的外观；改完要恢复，别把样式漏给后面的窗口。
+    const float savedRounding = ctx.style().frameRounding;
+    const float savedFrameBorder = ctx.style().frameBorderSize;
+    const float savedWindowBorder = ctx.style().windowBorderSize;
+    ctx.style().frameRounding = 0.0f;
+    ctx.style().frameBorderSize = 0.0f;
+    ctx.style().windowBorderSize = 0.0f;
+    WindowScope demo(ctx, u8"Demo");
+    demo.position(400.0f, 400.0f).show(drawDemo2);
+    ctx.style().frameRounding = savedRounding;
+    ctx.style().frameBorderSize = savedFrameBorder;
+    ctx.style().windowBorderSize = savedWindowBorder;
+
+    WindowScope labels(ctx, u8"Labels##labels");
+    labels.position(760.0f, 40.0f).show(drawLabelIdDemo);
+
+    WindowScope log(ctx, u8"Log##logWindow");
+    log.position(760.0f, 470.0f).maxHeight(240.0f).show([](Ui &ui) {
+        for (int index = 0; index < 60; ++index) {
+            ui.text(u8"entry {}", index);
+        }
+    });
+
     static uint32_t frameCount = 0;
     frameCount += 1;
     showFPS(ctx, frameCount);
