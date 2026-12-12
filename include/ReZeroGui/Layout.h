@@ -1,17 +1,15 @@
 #pragma once
-#include <ReZeroGui/ReZeroLib.h>
 #include <ReZeroGui/Id.h>
+#include <ReZeroGui/ReZeroLib.h>
 
 // Flex 布局模型（Clay 风格）：
 //
 //   声明时只建立节点树：每个节点声明自己的 Sizing（Fit / Grow / Fixed / Percent）、
 //   内边距、子元素间距和对齐方式；控件只声明"我要多大"，不计算自己在屏幕上的位置。
 //
-//   求解分四步：
-//     1. 自底向上量出每个节点的"内在宽度"（文字不换行时的宽度、容器的子元素总宽）；
-//     2. 自顶向下分配宽度（Grow 分剩余空间、Percent 取父内容区比例）；
-//     3. 自底向上、按已分配的宽度量出高度（文字此时才知道该在哪换行）；
-//     4. 自顶向下分配高度；
+//   求解分两遍，宽和高走同一套代码（只是 Axis 不同）：
+//     1. 宽度：自顶向下求出每个节点的宽；主轴上按 Fixed/Percent → Fit → Grow 分配子节点；
+//     2. 高度：宽度定下来之后同样自顶向下求解（文字这时才知道该在哪换行）。
 //   最后 positionSubtree() 按对齐规则把矩形写到每个节点上。
 //
 //   节点从 Context 的帧 arena 分配，只在当前帧有效。
@@ -22,8 +20,8 @@ namespace ReZeroGui {
     struct Node;
 
     enum class Axis : std::uint8_t {
-        Row,    // 从左到右
-        Column, // 从上到下
+        Row,    // 从左到右：主轴是 x
+        Column, // 从上到下：主轴是 y
     };
 
     /// 一个轴上的尺寸模式。
@@ -44,7 +42,7 @@ namespace ReZeroGui {
         Start,
         Center,
         End,
-        SpaceBetween,
+        SpaceBetween, // 只在主轴生效
     };
 
     /// 浮动元素的附着点（Clay 的 CLAY_ATTACH_POINT_*）。
@@ -82,9 +80,9 @@ namespace ReZeroGui {
         Axis axis = Axis::Column;
         Sizing width = Sizing::fit();
         Sizing height = Sizing::fit();
-        /// Fit / Grow 宽度上限；0 表示不限制。
+        /// Fit / Grow 宽度上限；0 表示不限制（没有 maxHeight）。
         float maxWidth = 0.0f;
-        /// 最小宽度 / 高度（Clay 的 CLAY_SIZING_FIT(.min = ...)）；0 表示不限制。
+        /// 最小宽 / 高（Clay 的 CLAY_SIZING_FIT(.min = ...)）；0 表示不限制。
         float minWidth = 0.0f;
         float minHeight = 0.0f;
         /// 宽高比 = width / height。> 0 且高度是 Fit 时，高度由宽度算出来（Clay 的 aspectRatio）。
@@ -119,11 +117,11 @@ namespace ReZeroGui {
 
         /// 求解后的绝对矩形。
         Rect rect = Rect();
-
-        /// 分配阶段得到的尺寸。
+        /// 求解出的尺寸（不含位置）。
         Vector2 size = Vector2();
 
-        /// 内在尺寸（未换行文字 / 子元素总尺寸）。
+        /// 叶子自报的内容尺寸（文字由 Context 写；外部也可以直接塞一个固定内容尺寸）。
+        /// 容器不看这两个字段：它的内在尺寸由子节点算出来。
         float intrinsicWidth = 0.0f;
         float intrinsicHeight = 0.0f;
 
@@ -142,7 +140,7 @@ namespace ReZeroGui {
         void (*interact)(Context &, Node &) = nullptr;
         void *data = nullptr;
 
-        /// 文字节点：给定宽度，返回换行后的高度。
+        /// 文字节点：给定宽度，返回换行后的高度（宽度要等求解之后才知道）。
         float (*measureHeight)(void *user, float width) = nullptr;
         void *measureUser = nullptr;
 
@@ -182,69 +180,65 @@ namespace ReZeroGui {
 
     namespace detail {
 
-        inline float intrinsicWidthOf(Node &node) noexcept;
-        inline float intrinsicHeightOf(Node &node) noexcept;
-
-        /// 父容器测量内在尺寸时，子节点贡献的宽度：
-        /// Fixed 用固定值，Percent 未知按 0，Grow / Fit 用内在宽度（并至少满足 minWidth）。
-        inline float preferredWidth(Node &node) noexcept {
-            switch (node.config.width.mode) {
-            case Sizing::Mode::Fixed:
-                return maximum(0.0f, node.config.width.value);
-            case Sizing::Mode::Percent:
-                return 0.0f;
-            default:
-                return maximum(intrinsicWidthOf(node), node.config.minWidth);
-            }
+        /// 宽 / 高两个轴走同一套求解代码，这里只做"按轴取字段"。
+        inline auto sizeOf(Node &node, Axis axis) noexcept -> float & {
+            return axis == Axis::Row ? node.size.x : node.size.y;
+        }
+        inline auto sizeOf(const Node &node, Axis axis) noexcept -> float {
+            return axis == Axis::Row ? node.size.x : node.size.y;
+        }
+        inline auto axisValue(const Vector2 &value, Axis axis) noexcept -> float {
+            return axis == Axis::Row ? value.x : value.y;
+        }
+        inline auto axisValue(Vector2 &value, Axis axis) noexcept -> float & {
+            return axis == Axis::Row ? value.x : value.y;
+        }
+        inline auto sizingOf(const Node &node, Axis axis) noexcept -> const Sizing & {
+            return axis == Axis::Row ? node.config.width : node.config.height;
+        }
+        inline auto paddingOf(const Node &node, Axis axis) noexcept -> float {
+            return axis == Axis::Row ? paddingWidth(node) : paddingHeight(node);
+        }
+        inline auto minimumOf(const Node &node, Axis axis) noexcept -> float {
+            return axis == Axis::Row ? node.config.minWidth : node.config.minHeight;
+        }
+        inline auto maximumOf(const Node &node, Axis axis) noexcept -> float {
+            return axis == Axis::Row ? node.config.maxWidth : 0.0f;
+        }
+        /// 节点内容区在该轴上的尺寸。
+        inline auto innerSize(const Node &node, Axis axis) noexcept -> float {
+            return maximum(0.0f, sizeOf(node, axis) - paddingOf(node, axis));
         }
 
-        inline float preferredHeight(Node &node) noexcept {
-            switch (node.config.height.mode) {
-            case Sizing::Mode::Fixed:
-                return maximum(0.0f, node.config.height.value);
-            case Sizing::Mode::Percent:
-                return 0.0f;
-            default:
-                return maximum(intrinsicHeightOf(node), node.config.minHeight);
-            }
+        /// 交叉轴（另一个轴）。
+        inline constexpr auto crossAxisOf(Axis axis) noexcept -> Axis {
+            return axis == Axis::Row ? Axis::Column : Axis::Row;
         }
 
-        inline float intrinsicWidthOf(Node &node) noexcept {
-            if (node.intrinsicWidth > 0.0f) {
-                return node.intrinsicWidth + paddingWidth(node);
-            }
-            if (node.firstChild == nullptr) {
-                return paddingWidth(node);
-            }
-            float main = 0.0f;
-            float cross = 0.0f;
-            int count = 0;
-            for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                if (child->config.floating) {
-                    continue;
-                }
-                const float width = preferredWidth(*child);
-                main += width;
-                cross = maximum(cross, width);
-                count += 1;
-            }
-            const float gaps = node.config.gap * static_cast<float>(count > 1 ? count - 1 : 0);
-            const float content = node.config.axis == Axis::Row ? main + gaps : cross;
-            return content + paddingWidth(node);
-        }
+        inline auto intrinsicSize(Node &node, Axis axis) noexcept -> float;
+        inline auto preferredSize(Node &node, Axis axis) noexcept -> float;
 
-        /// 高度依赖宽度（文字换行 / 宽高比），所以必须先把宽度分配完再调用。
-        inline float intrinsicHeightOf(Node &node) noexcept {
+        /// 叶子自报的内容尺寸：文字宽度、按宽高比算出的高度、外部塞进来的内容高度。
+        /// 高度依赖宽度，所以必须在宽度求解之后调用。
+        inline auto ownContentSize(Node &node, Axis axis) noexcept -> float {
+            if (axis == Axis::Row) {
+                return node.intrinsicWidth;
+            }
             if (node.config.aspectRatio > 0.0f) {
-                node.intrinsicHeight = node.size.x / node.config.aspectRatio;
-                return node.intrinsicHeight + paddingHeight(node);
+                return node.size.x / node.config.aspectRatio;
             }
             if (node.measureHeight != nullptr) {
-                node.intrinsicHeight = node.measureHeight(node.measureUser, node.size.x);
-                return node.intrinsicHeight + paddingHeight(node);
+                return node.measureHeight(node.measureUser, node.size.x);
             }
-            if (node.firstChild == nullptr) {
-                return node.intrinsicHeight + paddingHeight(node);
+            return node.intrinsicHeight;
+        }
+
+        /// 内在尺寸（内容 + padding）：容器 = 子节点主轴求和（含 gap）/ 交叉轴取最大。
+        inline auto intrinsicSize(Node &node, Axis axis) noexcept -> float {
+            const float padding = paddingOf(node, axis);
+            const float own = ownContentSize(node, axis);
+            if (own > 0.0f || node.firstChild == nullptr) {
+                return own + padding;
             }
             float main = 0.0f;
             float cross = 0.0f;
@@ -253,136 +247,80 @@ namespace ReZeroGui {
                 if (child->config.floating) {
                     continue;
                 }
-                const float height = preferredHeight(*child);
-                main += height;
-                cross = maximum(cross, height);
+                const float childSize = preferredSize(*child, axis);
+                main += childSize;
+                cross = maximum(cross, childSize);
                 count += 1;
             }
             const float gaps = node.config.gap * static_cast<float>(count > 1 ? count - 1 : 0);
-            const float content = node.config.axis == Axis::Column ? main + gaps : cross;
-            return content + paddingHeight(node);
+            return (node.config.axis == axis ? main + gaps : cross) + padding;
         }
 
-        inline float resolveWidth(Node &node, float availableWidth) noexcept {
-            float width = 0.0f;
-            switch (node.config.width.mode) {
+        /// 父容器测量内在尺寸时，子节点贡献的尺寸：
+        /// Fixed 用固定值，Percent 未知按 0，Grow / Fit 用内在尺寸（并至少满足 min）。
+        inline auto preferredSize(Node &node, Axis axis) noexcept -> float {
+            const Sizing &sizing = sizingOf(node, axis);
+            switch (sizing.mode) {
             case Sizing::Mode::Fixed:
-                width = node.config.width.value;
+                return maximum(0.0f, sizing.value);
+            case Sizing::Mode::Percent:
+                return 0.0f;
+            default:
+                return maximum(intrinsicSize(node, axis), minimumOf(node, axis));
+            }
+        }
+
+        /// 求出一个节点在该轴上的尺寸。
+        /// \p growFills = false 时 Grow 按内容尺寸算（滚动容器里的子节点不抢空间）。
+        inline auto resolveSize(Node &node, Axis axis, float available, bool growFills = true) noexcept -> float {
+            const Sizing &sizing = sizingOf(node, axis);
+            float size = 0.0f;
+            switch (sizing.mode) {
+            case Sizing::Mode::Fixed:
+                size = sizing.value;
                 break;
             case Sizing::Mode::Percent:
-                width = availableWidth * node.config.width.value;
+                size = available * sizing.value;
                 break;
             case Sizing::Mode::Grow:
-                width = availableWidth;
+                size = growFills ? available : intrinsicSize(node, axis);
                 break;
             case Sizing::Mode::Fit:
             default:
-                width = intrinsicWidthOf(node);
-                // Fit 同时受可用宽度约束：窗口里的文字因此会换行，而不是把父容器撑宽。
-                if (availableWidth > 0.0f) {
-                    width = minimum(width, availableWidth);
+                size = intrinsicSize(node, axis);
+                // Fit 同时受可用尺寸约束：窗口里的文字因此会换行，而不是把父容器撑宽。
+                if (available > 0.0f) {
+                    size = minimum(size, available);
                 }
                 break;
             }
-            if (node.config.maxWidth > 0.0f) {
-                width = minimum(width, node.config.maxWidth);
+            if (maximumOf(node, axis) > 0.0f) {
+                size = minimum(size, maximumOf(node, axis));
             }
-            width = maximum(width, node.config.minWidth);
-            return maximum(0.0f, width);
+            return maximum(0.0f, maximum(size, minimumOf(node, axis)));
         }
 
-        inline float resolveHeight(Node &node, float availableHeight) noexcept {
-            float height = 0.0f;
-            switch (node.config.height.mode) {
-            case Sizing::Mode::Fixed:
-                height = node.config.height.value;
-                break;
-            case Sizing::Mode::Percent:
-                height = availableHeight * node.config.height.value;
-                break;
-            case Sizing::Mode::Grow:
-                height = availableHeight;
-                break;
-            case Sizing::Mode::Fit:
-            default:
-                height = intrinsicHeightOf(node);
-                if (availableHeight > 0.0f) {
-                    height = minimum(height, availableHeight);
-                }
-                break;
-            }
-            height = maximum(height, node.config.minHeight);
-            return maximum(0.0f, height);
-        }
+        inline void solveAxis(Node &node, Axis axis, float available) noexcept;
 
-        inline void assignWidths(Node &node, float availableWidth) noexcept;
-        inline void assignChildrenWidths(Node &node, float innerWidth) noexcept;
-
-        /// 浮动子节点不参与流式排版，宽度相对父内容区单独求解（Grow = 整个内容宽度）。
-        inline void assignFloatingChildWidths(Node &node, float innerWidth) noexcept {
-            const float available = maximum(0.0f, innerWidth);
-            for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                if (!child->config.floating) {
-                    continue;
-                }
-                switch (child->config.width.mode) {
-                case Sizing::Mode::Fixed:
-                    child->size.x = maximum(0.0f, child->config.width.value);
-                    break;
-                case Sizing::Mode::Percent:
-                    child->size.x = available * child->config.width.value;
-                    break;
-                case Sizing::Mode::Grow:
-                    child->size.x = available;
-                    break;
-                default:
-                    child->size.x = minimum(intrinsicWidthOf(*child), available);
-                    break;
-                }
-                if (child->config.maxWidth > 0.0f) {
-                    child->size.x = minimum(child->size.x, child->config.maxWidth);
-                }
-                child->size.x = maximum(child->size.x, child->config.minWidth);
-                assignChildrenWidths(*child, contentBoxSize(*child).x);
-            }
-        }
-
-        /// 在 \p innerWidth 内分配子节点的宽度，并按 Row/Column 语义处理。
-        inline void assignChildrenWidths(Node &node, float innerWidth) noexcept {
-            if (node.firstChild == nullptr) {
-                return;
-            }
-
-            assignFloatingChildWidths(node, innerWidth);
-
-            if (node.config.axis == Axis::Column) {
-                // 列：交叉轴，每个子节点独立相对父内容宽度求解。
-                for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                    if (child->config.floating) {
-                        continue;
-                    }
-                    assignWidths(*child, innerWidth);
-                }
-                return;
-            }
-
-            // 行：固定 / 百分比先占，Fit 次之，Grow 分剩余。
+        /// 主轴分配：Fixed / Percent 先占，Fit 次之，Grow 分剩余空间。
+        inline void distributeMainAxis(Node &node, Axis axis, float inner) noexcept {
             int count = 0;
-            float fixedTotal = 0.0f;
             int growCount = 0;
+            float fixedTotal = 0.0f;
             for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
                 if (child->config.floating) {
                     continue;
                 }
                 count += 1;
-                switch (child->config.width.mode) {
+                const Sizing &sizing = sizingOf(*child, axis);
+                switch (sizing.mode) {
                 case Sizing::Mode::Fixed:
-                    child->size.x = maximum(0.0f, child->config.width.value);
-                    fixedTotal += child->size.x;
+                    sizeOf(*child, axis) = maximum(0.0f, sizing.value);
+                    fixedTotal += sizeOf(*child, axis);
                     break;
                 case Sizing::Mode::Percent:
-                    child->size.x = maximum(0.0f, innerWidth) * child->config.width.value;
-                    fixedTotal += child->size.x;
+                    sizeOf(*child, axis) = maximum(0.0f, inner) * sizing.value;
+                    fixedTotal += sizeOf(*child, axis);
                     break;
                 case Sizing::Mode::Grow:
                     growCount += 1;
@@ -392,268 +330,113 @@ namespace ReZeroGui {
                 }
             }
             const float gaps = node.config.gap * static_cast<float>(count > 1 ? count - 1 : 0);
+            float remaining = maximum(0.0f, inner - gaps - fixedTotal);
 
-            float remaining = maximum(0.0f, innerWidth - gaps - fixedTotal);
-            float fitTotal = 0.0f;
+            // Fit：按声明顺序吃剩余空间（先到先得，不超出自己的内在尺寸）。
             for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                if (child->config.floating || child->config.width.mode != Sizing::Mode::Fit) {
+                if (child->config.floating || sizingOf(*child, axis).mode != Sizing::Mode::Fit) {
                     continue;
                 }
-                child->size.x = minimum(preferredWidth(*child), remaining);
-                if (child->config.maxWidth > 0.0f) {
-                    child->size.x = minimum(child->size.x, child->config.maxWidth);
+                float size = minimum(preferredSize(*child, axis), remaining);
+                if (maximumOf(*child, axis) > 0.0f) {
+                    size = minimum(size, maximumOf(*child, axis));
                 }
-                // 最小宽度在本函数里也要生效：resolveWidth() 只管父节点自己。
-                child->size.x = maximum(child->size.x, child->config.minWidth);
-                remaining = maximum(0.0f, remaining - child->size.x);
-                fitTotal += child->size.x;
+                size = maximum(size, minimumOf(*child, axis));
+                sizeOf(*child, axis) = size;
+                remaining = maximum(0.0f, remaining - size);
             }
 
             if (growCount > 0) {
-                const float share = maximum(0.0f, remaining) / static_cast<float>(growCount);
+                const float share = remaining / static_cast<float>(growCount);
                 for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                    if (child->config.floating) {
+                    if (child->config.floating || sizingOf(*child, axis).mode != Sizing::Mode::Grow) {
                         continue;
                     }
-                    if (child->config.width.mode == Sizing::Mode::Grow) {
-                        child->size.x = share;
-                        if (child->config.maxWidth > 0.0f) {
-                            child->size.x = minimum(child->size.x, child->config.maxWidth);
-                        }
-                        child->size.x = maximum(child->size.x, child->config.minWidth);
+                    float size = share;
+                    if (maximumOf(*child, axis) > 0.0f) {
+                        size = minimum(size, maximumOf(*child, axis));
                     }
+                    sizeOf(*child, axis) = maximum(size, minimumOf(*child, axis));
                 }
-            }
-
-            for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                if (child->config.floating) {
-                    continue;
-                }
-                assignChildrenWidths(*child, contentBoxSize(*child).x);
             }
         }
 
-        inline void assignWidths(Node &node, float availableWidth) noexcept {
-            node.size.x = resolveWidth(node, availableWidth);
-            assignChildrenWidths(node, contentBoxSize(node).x);
-        }
-
-        /// 高度：先给每个节点量出内在高度（此时宽度已定），再分配。
-        inline void measureHeights(Node &node) noexcept {
-            if (node.config.aspectRatio > 0.0f) {
-                node.intrinsicHeight = node.size.x / node.config.aspectRatio;
-                return;
-            }
-            if (node.measureHeight != nullptr) {
-                node.intrinsicHeight = node.measureHeight(node.measureUser, node.size.x);
-                return;
-            }
-            float main = 0.0f;
-            float cross = 0.0f;
-            int count = 0;
-            for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                measureHeights(*child);
-                if (child->config.floating) {
-                    continue;
-                }
-                const float height = preferredHeight(*child);
-                main += height;
-                cross = maximum(cross, height);
-                count += 1;
-            }
-            const float gaps = node.config.gap * static_cast<float>(count > 1 ? count - 1 : 0);
-            const float content = node.config.axis == Axis::Column ? main + gaps : cross;
-            node.intrinsicHeight = content + paddingHeight(node);
-        }
-
-        inline void assignHeights(Node &node, float availableHeight) noexcept;
-        inline void assignChildrenHeights(Node &node, float innerHeight) noexcept;
-
-        /// 浮动子节点不参与流式排版，高度相对父内容区单独求解（Grow = 整个内容高度）。
-        inline void assignFloatingChildHeights(Node &node, float innerHeight) noexcept {
-            const float available = maximum(0.0f, innerHeight);
-            for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                if (!child->config.floating) {
-                    continue;
-                }
-                switch (child->config.height.mode) {
-                case Sizing::Mode::Fixed:
-                    child->size.y = maximum(0.0f, child->config.height.value);
-                    break;
-                case Sizing::Mode::Percent:
-                    child->size.y = available * child->config.height.value;
-                    break;
-                case Sizing::Mode::Grow:
-                    child->size.y = available;
-                    break;
-                default:
-                    child->size.y = minimum(preferredHeight(*child), available);
-                    break;
-                }
-                child->size.y = maximum(child->size.y, child->config.minHeight);
-                assignChildrenHeights(*child, contentBoxSize(*child).y);
-            }
-        }
-
-        inline void assignChildrenHeights(Node &node, float innerHeight) noexcept {
+        /// 在给定的内容区尺寸内求解子节点。
+        inline void solveChildren(Node &node, Axis axis, float inner) noexcept {
             if (node.firstChild == nullptr) {
                 return;
             }
+            // 浮动子节点不参与流式排版：尺寸相对父内容区单独求解。
+            for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
+                if (child->config.floating) {
+                    solveAxis(*child, axis, inner);
+                }
+            }
 
-            assignFloatingChildHeights(node, innerHeight);
-
-            if (node.scroll && node.config.axis == Axis::Column) {
-                // 滚动容器：子节点保持自己的自然高度，超出部分交给偏移量。
+            if (node.config.axis != axis) {
+                // 交叉轴：每个子节点独立相对父内容尺寸求解（行里的高度 / 列里的宽度）。
                 for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                    if (child->config.floating) {
-                        continue;
+                    if (!child->config.floating) {
+                        solveAxis(*child, axis, inner);
                     }
-                    switch (child->config.height.mode) {
-                    case Sizing::Mode::Fixed:
-                        child->size.y = maximum(0.0f, child->config.height.value);
-                        break;
-                    case Sizing::Mode::Percent:
-                        child->size.y = maximum(0.0f, innerHeight) * child->config.height.value;
-                        break;
-                    default:
-                        child->size.y = preferredHeight(*child);
-                        break;
-                    }
-                    assignChildrenHeights(*child, contentBoxSize(*child).y);
                 }
                 return;
             }
 
-            if (node.config.axis == Axis::Row) {
-                // 行：交叉轴，Grow 填满父高，其余独立求解。
+            if (node.scroll && axis == Axis::Column) {
+                // 滚动容器：子节点保持自然高度，超出部分交给滚动偏移。
                 for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
                     if (child->config.floating) {
                         continue;
                     }
-                    assignHeights(*child, innerHeight);
+                    const Sizing &sizing = sizingOf(*child, axis);
+                    sizeOf(*child, axis) = sizing.mode == Sizing::Mode::Fixed ? maximum(0.0f, sizing.value)
+                                          : sizing.mode == Sizing::Mode::Percent
+                                              ? maximum(0.0f, inner) * sizing.value
+                                              : preferredSize(*child, axis);
+                    solveChildren(*child, axis, innerSize(*child, axis));
                 }
                 return;
             }
 
-            // 列：固定 / 百分比先占，Fit 次之，Grow 分剩余。
-            int count = 0;
-            float fixedTotal = 0.0f;
-            int growCount = 0;
+            distributeMainAxis(node, axis, inner);
             for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                if (child->config.floating) {
-                    continue;
+                if (!child->config.floating) {
+                    solveChildren(*child, axis, innerSize(*child, axis));
                 }
-                count += 1;
-                switch (child->config.height.mode) {
-                case Sizing::Mode::Fixed:
-                    child->size.y = maximum(0.0f, child->config.height.value);
-                    fixedTotal += child->size.y;
-                    break;
-                case Sizing::Mode::Percent:
-                    child->size.y = maximum(0.0f, innerHeight) * child->config.height.value;
-                    fixedTotal += child->size.y;
-                    break;
-                case Sizing::Mode::Grow:
-                    growCount += 1;
-                    break;
-                default:
-                    break;
-                }
-            }
-            const float gaps = node.config.gap * static_cast<float>(count > 1 ? count - 1 : 0);
-
-            float remaining = maximum(0.0f, innerHeight - gaps - fixedTotal);
-            for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                if (child->config.floating || child->config.height.mode != Sizing::Mode::Fit) {
-                    continue;
-                }
-                child->size.y = minimum(preferredHeight(*child), remaining);
-                // 最小高度同理：列里的 Fit 子节点也要满足自己的 minHeight。
-                child->size.y = maximum(child->size.y, child->config.minHeight);
-                remaining = maximum(0.0f, remaining - child->size.y);
-            }
-
-            if (growCount > 0) {
-                const float share = maximum(0.0f, remaining) / static_cast<float>(growCount);
-                for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                    if (child->config.floating) {
-                        continue;
-                    }
-                    if (child->config.height.mode == Sizing::Mode::Grow) {
-                        child->size.y = share;
-                        child->size.y = maximum(child->size.y, child->config.minHeight);
-                    }
-                }
-            }
-
-            for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
-                if (child->config.floating) {
-                    continue;
-                }
-                assignChildrenHeights(*child, contentBoxSize(*child).y);
             }
         }
 
-        inline void assignHeights(Node &node, float availableHeight) noexcept {
-            node.size.y = resolveHeight(node, availableHeight);
-            assignChildrenHeights(node, contentBoxSize(node).y);
+        inline void solveAxis(Node &node, Axis axis, float available) noexcept {
+            sizeOf(node, axis) = resolveSize(node, axis, available);
+            solveChildren(node, axis, innerSize(node, axis));
         }
 
-        inline Align mainAxisAlign(const Node &node) noexcept {
-            return node.config.axis == Axis::Row ? node.config.alignX : node.config.alignY;
-        }
-
-        inline Align crossAxisAlign(const Node &node) noexcept {
-            return node.config.axis == Axis::Row ? node.config.alignY : node.config.alignX;
-        }
-
-        /// 目标矩形上的附着点位置。
-        inline Vector2 attachPointPosition(const Rect &rect, AttachPoint point) noexcept {
+        /// 附着点在矩形里的相对位置（0 / 0.5 / 1）。
+        inline auto attachFraction(AttachPoint point) noexcept -> Vector2 {
+            constexpr float low = 0.0f;
+            constexpr float middle = 0.5f;
+            constexpr float high = 1.0f;
             switch (point) {
             case AttachPoint::CenterTop:
-                return Vector2(rect.x + rect.width * 0.5f, rect.y);
+                return Vector2(middle, low);
             case AttachPoint::RightTop:
-                return Vector2(rect.maxX(), rect.y);
+                return Vector2(high, low);
             case AttachPoint::LeftCenter:
-                return Vector2(rect.x, rect.y + rect.height * 0.5f);
+                return Vector2(low, middle);
             case AttachPoint::Center:
-                return rect.center();
+                return Vector2(middle, middle);
             case AttachPoint::RightCenter:
-                return Vector2(rect.maxX(), rect.y + rect.height * 0.5f);
+                return Vector2(high, middle);
             case AttachPoint::LeftBottom:
-                return Vector2(rect.x, rect.maxY());
+                return Vector2(low, high);
             case AttachPoint::CenterBottom:
-                return Vector2(rect.x + rect.width * 0.5f, rect.maxY());
+                return Vector2(middle, high);
             case AttachPoint::RightBottom:
-                return Vector2(rect.maxX(), rect.maxY());
+                return Vector2(high, high);
             case AttachPoint::LeftTop:
             default:
-                return rect.position();
-            }
-        }
-
-        /// 浮动元素自身对齐点相对它左上角的偏移。
-        inline Vector2 attachSelfOffset(AttachPoint point, Vector2 size) noexcept {
-            switch (point) {
-            case AttachPoint::CenterTop:
-                return Vector2(size.x * 0.5f, 0.0f);
-            case AttachPoint::RightTop:
-                return Vector2(size.x, 0.0f);
-            case AttachPoint::LeftCenter:
-                return Vector2(0.0f, size.y * 0.5f);
-            case AttachPoint::Center:
-                return Vector2(size.x * 0.5f, size.y * 0.5f);
-            case AttachPoint::RightCenter:
-                return Vector2(size.x, size.y * 0.5f);
-            case AttachPoint::LeftBottom:
-                return Vector2(0.0f, size.y);
-            case AttachPoint::CenterBottom:
-                return Vector2(size.x * 0.5f, size.y);
-            case AttachPoint::RightBottom:
-                return Vector2(size.x, size.y);
-            case AttachPoint::LeftTop:
-            default:
-                return Vector2();
+                return Vector2(low, low);
             }
         }
 
@@ -663,9 +446,11 @@ namespace ReZeroGui {
                 return;
             }
 
+            const Axis mainAxis = node.config.axis;
+            const Axis crossAxis = crossAxisOf(mainAxis);
             const Vector2 inner = contentBoxSize(node);
-            const float mainInner = node.config.axis == Axis::Row ? inner.x : inner.y;
-            const float crossInner = node.config.axis == Axis::Row ? inner.y : inner.x;
+            const float mainInner = axisValue(inner, mainAxis);
+            const float crossInner = axisValue(inner, crossAxis);
 
             int count = 0;
             float mainUsed = 0.0f;
@@ -674,16 +459,14 @@ namespace ReZeroGui {
                 if (child->config.floating) {
                     continue;
                 }
-                const float childMain = node.config.axis == Axis::Row ? child->size.x : child->size.y;
-                const float childCross = node.config.axis == Axis::Row ? child->size.y : child->size.x;
-                mainUsed += childMain;
-                crossMax = maximum(crossMax, childCross);
+                mainUsed += sizeOf(*child, mainAxis);
+                crossMax = maximum(crossMax, sizeOf(*child, crossAxis));
                 count += 1;
             }
             const float baseGaps = node.config.gap * static_cast<float>(count > 1 ? count - 1 : 0);
-            const float totalMain = mainUsed + baseGaps;
-            const float leftover = maximum(0.0f, mainInner - totalMain);
-            const Align mainAlign = mainAxisAlign(node);
+            const float leftover = maximum(0.0f, mainInner - (mainUsed + baseGaps));
+
+            const Align mainAlign = mainAxis == Axis::Row ? node.config.alignX : node.config.alignY;
             float startOffset = 0.0f;
             float gap = node.config.gap;
             if (mainAlign == Align::Center) {
@@ -694,39 +477,32 @@ namespace ReZeroGui {
                 gap += leftover / static_cast<float>(count - 1);
             }
 
+            const Align crossAlign = crossAxis == Axis::Row ? node.config.alignX : node.config.alignY;
+            const Vector2 origin = contentBoxMin(node);
             float cursor = startOffset;
             for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
                 if (child->config.floating) {
                     continue;
                 }
-                const float childMain = node.config.axis == Axis::Row ? child->size.x : child->size.y;
-                const float childCross = node.config.axis == Axis::Row ? child->size.y : child->size.x;
                 float crossOffset = 0.0f;
-                switch (crossAxisAlign(node)) {
-                case Align::Center:
-                    crossOffset = (crossInner - childCross) * 0.5f;
-                    break;
-                case Align::End:
-                    crossOffset = crossInner - childCross;
-                    break;
-                default:
-                    break;
+                if (crossAlign == Align::Center) {
+                    crossOffset = (crossInner - sizeOf(*child, crossAxis)) * 0.5f;
+                } else if (crossAlign == Align::End) {
+                    crossOffset = crossInner - sizeOf(*child, crossAxis);
                 }
 
-                const Vector2 origin = contentBoxMin(node);
-                if (node.config.axis == Axis::Row) {
-                    child->rect = Rect(origin.x + cursor, origin.y + crossOffset, child->size.x, child->size.y);
-                } else {
-                    child->rect = Rect(origin.x + crossOffset, origin.y + cursor, child->size.x, child->size.y);
-                }
+                Vector2 position = origin;
+                axisValue(position, mainAxis) += cursor;
+                axisValue(position, crossAxis) += crossOffset;
+                child->rect = Rect(position, child->size);
 
                 // 滚动容器：子节点整体上移，再递归定位它自己的子节点。
-                if (node.scroll && node.config.axis == Axis::Column && node.scrollOffset != 0.0f) {
+                if (node.scroll && mainAxis == Axis::Column && node.scrollOffset != 0.0f) {
                     child->rect.y -= node.scrollOffset;
                 }
                 positionChildren(*child);
 
-                cursor += childMain + gap;
+                cursor += sizeOf(*child, mainAxis) + gap;
             }
 
             // 浮动子节点：不参与流式排版，按附着点贴在目标矩形上（目标是父节点矩形，
@@ -735,28 +511,25 @@ namespace ReZeroGui {
                 if (!child->config.floating) {
                     continue;
                 }
-                Rect target = Rect(node.rect.position(), node.size);
-                if (child->attachTargetNode != nullptr) {
-                    target = child->attachTargetNode->rect;
-                }
-                const Vector2 anchor = attachPointPosition(target, child->config.attachTarget);
-                const Vector2 self = attachSelfOffset(child->config.attachElement, child->size);
+                const Rect target = child->attachTargetNode != nullptr
+                                        ? child->attachTargetNode->rect
+                                        : Rect(node.rect.position(), node.size);
+                const Vector2 anchor = target.position() + target.size() * attachFraction(child->config.attachTarget);
+                const Vector2 self = child->size * attachFraction(child->config.attachElement);
                 child->rect = Rect(anchor.x - self.x + child->config.offset.x,
                                    anchor.y - self.y + child->config.offset.y, child->size.x, child->size.y);
                 positionChildren(*child);
             }
 
-            node.contentSize = node.config.axis == Axis::Row
-                                   ? Vector2(mainUsed + baseGaps, crossMax)
-                                   : Vector2(crossMax, mainUsed + baseGaps);
+            node.contentSize = mainAxis == Axis::Row ? Vector2(mainUsed + baseGaps, crossMax)
+                                                     : Vector2(crossMax, mainUsed + baseGaps);
         }
     } // namespace detail
 
     /// 求解 \p root 的尺寸（宽高、内在尺寸），不写位置。
     inline void solveSize(Node &root, Vector2 available) noexcept {
-        detail::assignWidths(root, available.x);
-        detail::measureHeights(root);
-        detail::assignHeights(root, available.y);
+        detail::solveAxis(root, Axis::Row, available.x);
+        detail::solveAxis(root, Axis::Column, available.y);
     }
 
     /// 把 \p root 摆在 \p origin，递归写出所有子节点的绝对矩形。
@@ -769,7 +542,7 @@ namespace ReZeroGui {
     /// 节点的宽度/高度在求解之后被外部改过时，重新分配一次子节点高度。
     /// （例如固定高度的窗口：body 的高度被截到窗口高度之后，Grow 子节点要重新计算。）
     inline void refreshChildrenHeights(Node &node) noexcept {
-        detail::assignChildrenHeights(node, contentBoxSize(node).y);
+        detail::solveChildren(node, Axis::Column, detail::innerSize(node, Axis::Column));
     }
 
 } // namespace ReZeroGui
