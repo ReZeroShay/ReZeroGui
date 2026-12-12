@@ -1,7 +1,9 @@
 #pragma once
 #include <cassert>
 #include <concepts>
+#include <array>
 #include <cstddef>
+#include <span>
 #include <memory>
 #include <type_traits>
 #include <limits>
@@ -133,81 +135,8 @@ namespace ReZeroGui {
         return std::abs(target - next) < 0.0001f ? target : next;
     }
 
-    template <typename T> struct Span {
-        using element_type = T;
-        using value_type = std::remove_cv_t<T>;
-        using size_type = std::size_t;
-        using difference_type = std::ptrdiff_t;
-        using pointer = T *;
-        using const_pointer = const T *;
-        using reference = T &;
-        using const_reference = const T &;
-        using iterator = pointer;
-        using const_iterator = const_pointer;
-
-        constexpr Span() noexcept = default;
-        constexpr Span(pointer ptr, size_type length) : ptr(ptr), length(length) {}
-
-        template <size_t N> constexpr Span(T (&array)[N]) : ptr(array), length(N) {}
-
-        template <typename U>
-            requires std::convertible_to<U (*)[], element_type (*)[]>
-        constexpr Span(const Span<U> &other) noexcept : ptr(other.data()), length(other.size()) {}
-
-        constexpr Span(const Span &) noexcept = default;
-        constexpr Span &operator=(const Span &) noexcept = default;
-
-        constexpr iterator begin() const noexcept { return ptr; }
-        constexpr const_iterator cbegin() const noexcept { return ptr; }
-        constexpr iterator end() const noexcept { return ptr + length; }
-        constexpr const_iterator cend() const noexcept { return ptr + length; }
-
-        constexpr reference operator[](size_type idx) const noexcept {
-            REZERO_ASSERT(idx < length);
-            return ptr[idx];
-        }
-
-        constexpr reference front() const noexcept {
-            REZERO_ASSERT(!empty());
-            return ptr[0];
-        }
-
-        constexpr reference back() const noexcept {
-            REZERO_ASSERT(!empty());
-            return ptr[length - 1];
-        }
-
-        constexpr pointer data() const noexcept { return ptr; }
-
-        constexpr size_type size() const noexcept { return length; }
-        constexpr size_type size_bytes() const noexcept { return length * sizeof(element_type); }
-        [[nodiscard]] constexpr bool empty() const noexcept { return length == 0; }
-
-        constexpr Span first(size_type size) const noexcept {
-            REZERO_ASSERT(size <= length);
-            return {ptr, size};
-        }
-
-        constexpr Span last(size_type size) const noexcept {
-            REZERO_ASSERT(size <= length);
-            return {ptr + (length - size), size};
-        }
-
-        constexpr Span subspan(size_type offset, size_type size = size_type(-1)) const noexcept {
-            REZERO_ASSERT(offset <= length);
-            if (size == size_type(-1)) {
-                return {ptr + offset, length - offset};
-            }
-            REZERO_ASSERT(size <= length - offset);
-            return {ptr + offset, size};
-        }
-
-      private:
-        pointer ptr = nullptr;
-        size_type length = 0;
-    };
-
-    template <typename T, std::size_t N> Span(T (&)[N]) -> Span<T>;
+    /// 借用的连续区间（就是 std::span）。
+    template <typename T> using Span = std::span<T>;
 
     /// T must be trivially copyable.
     template <class T>
@@ -755,53 +684,8 @@ namespace ReZeroGui {
     using StringView = BasicStringView<char>;
     using u8StringView = BasicStringView<char8_t>;
 
-    template <typename T, std::size_t N> class Array {
-        static_assert(N > 0, "Array size must be greater than zero.");
-
-      public:
-        using value_type = T;
-        using size_type = std::size_t;
-        using reference = T &;
-        using const_reference = const T &;
-        using iterator = T *;
-        using const_iterator = const T *;
-
-        constexpr Array() = default;
-
-        template <typename... U>
-            requires(sizeof...(U) == N)
-        constexpr Array(U &&...args) : items{std::forward<U>(args)...} {}
-
-        constexpr auto &&at(this auto &&self, size_type index) noexcept {
-            REZERO_ASSERT(index < N);
-            return std::forward<decltype(self)>(self).items[index];
-        }
-        constexpr auto *data(this auto &&self) noexcept { return std::forward<decltype(self)>(self).items; }
-        constexpr auto size(this auto &&) noexcept -> size_type { return N; }
-
-        constexpr auto &&front(this auto &&self) noexcept { return std::forward<decltype(self)>(self).items[0]; }
-        constexpr auto &&back(this auto &&self) noexcept { return std::forward<decltype(self)>(self).items[N - 1]; }
-
-        constexpr auto *begin(this auto &&self) noexcept { return std::forward<decltype(self)>(self).items; }
-        constexpr auto *end(this auto &&self) noexcept { return std::forward<decltype(self)>(self).items + N; }
-
-        constexpr auto &&operator[](this auto &&self, size_type index) noexcept {
-            REZERO_ASSERT(index < N);
-            return std::forward<decltype(self)>(self).items[index];
-        }
-
-        constexpr void fill(this auto &&self, const T &value)
-            requires std::assignable_from<T &, const T &>
-        {
-            for (auto &item : self.items) {
-                item = value;
-            }
-        }
-
-      private:
-        // The array member manages the object's lifetime automatically.
-        T items[N];
-    };
+    /// 定长数组（就是 std::array）。
+    template <typename T, std::size_t N> using Array = std::array<T, N>;
 
     template <typename T, std::size_t Capacity> class InplaceVector {
       public:

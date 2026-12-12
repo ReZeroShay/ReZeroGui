@@ -6,7 +6,6 @@
 #include <ReZeroGui/Font.h>
 #include <ReZeroGui/Input.h>
 #include <ReZeroGui/Layout.h>
-#include <ReZeroGui/Renderer.h>
 #include <ReZeroGui/Style.h>
 #include <ReZeroGui/State.h>
 
@@ -75,7 +74,6 @@ namespace ReZeroGui {
 
     enum class PositionMode : std::uint8_t {
         FirstUseEver,
-        Once,
         Always,
     };
 
@@ -131,8 +129,6 @@ namespace ReZeroGui {
         bool hasPosition = false;
         PositionMode positionMode = PositionMode::FirstUseEver;
         Vector2 padding{-1.0f, -1.0f};
-        bool hasWidth = false;
-        bool hasHeight = false;
         bool hasTitleBar = true;
         bool movable = true;
         bool drawBackground = true;
@@ -152,7 +148,6 @@ namespace ReZeroGui {
         bool movable = true;
         bool drawBackground = true;
         bool collapsed = false;
-        bool skipItems = false;
         bool positionApplied = false;
         std::uint32_t drawnFrame = 0;
 
@@ -167,7 +162,6 @@ namespace ReZeroGui {
 
         /// 本帧的节点（只在本帧有效）。
         Node *root = nullptr;
-        Node *titleBar = nullptr;
         Node *body = nullptr;
     };
 
@@ -227,14 +221,6 @@ namespace ReZeroGui {
             }
         }
         auto openContainer() noexcept -> Node * { return OpenContainer; }
-
-        /// 新建一个独立根节点（窗口 / 弹窗），并把它设为当前容器。
-        auto beginRoot(Node &root) noexcept -> Node & {
-            Roots.push_back(&root);
-            OpenContainer = &root;
-            return root;
-        }
-        void endRoot() noexcept { OpenContainer = nullptr; }
 
         /// 文字节点：宽度默认 Fit（由父容器夹住并自动换行）。
         auto textNode(u8StringView text, Pixel color, FontId font, Sizing width = Sizing::fit()) noexcept -> Node & {
@@ -326,7 +312,7 @@ namespace ReZeroGui {
             NodeConfig rootConfig;
             rootConfig.id = window.id;
             rootConfig.axis = Axis::Column;
-            rootConfig.width = (params.hasWidth && params.size.x >= 0.0f) ? Sizing::fixed(params.size.x) : Sizing::fit();
+            rootConfig.width = params.size.x >= 0.0f ? Sizing::fixed(params.size.x) : Sizing::fit();
             rootConfig.height = Sizing::fit();
             rootConfig.clip = true;
             rootConfig.gap = 0.0f;
@@ -335,7 +321,7 @@ namespace ReZeroGui {
             if (rootData != nullptr) {
                 rootData->windowId = window.id;
             }
-            Node &root = newNode(rootConfig, &Context::paintWindow, &Context::interactWindow, rootData);
+            Node &root = newNode(rootConfig, &Context::paintWindow, nullptr, rootData);
             Roots.push_back(&root);
             OpenContainer = &root;
 
@@ -344,10 +330,7 @@ namespace ReZeroGui {
                 NodeConfig titleConfig;
                 titleConfig.width = Sizing::grow();
                 titleConfig.height = Sizing::fixed(titleBarHeight);
-                Node &titleBar = newNode(titleConfig, &Context::paintTitleBar, &Context::interactTitleBar, rootData);
-                window.titleBar = &titleBar;
-            } else {
-                window.titleBar = nullptr;
+                newNode(titleConfig, &Context::paintTitleBar, &Context::interactTitleBar, rootData);
             }
 
             NodeConfig bodyConfig;
@@ -412,13 +395,9 @@ namespace ReZeroGui {
             rootConfig.gap = options.gap >= 0.0f ? options.gap : Style.itemSpacing.y;
             rootConfig.clip = true;
 
-            auto *data = Arena.create<PopupPaintData>();
-            if (data != nullptr) {
-                data->id = options.id;
-            }
             Node *savedContainer = OpenContainer;
             OpenContainer = nullptr;
-            Node &root = newNode(rootConfig, &Context::paintPopup, &Context::interactPopup, data);
+            Node &root = newNode(rootConfig, &Context::paintPopup, nullptr, nullptr);
             root.scroll = options.maxHeight > 0.0f;
             root.scrollbar = true;
             root.scrollId = hashCombine(options.id, Id(0x5C9001u));
@@ -481,7 +460,6 @@ namespace ReZeroGui {
             // 上一帧的节点指针已经随 arena 失效。
             for (WindowDescription &window : Windows) {
                 window.root = nullptr;
-                window.titleBar = nullptr;
                 window.body = nullptr;
             }
 
@@ -841,7 +819,6 @@ namespace ReZeroGui {
         }
 
         auto drawList() noexcept -> DrawList & { return CurrentList != nullptr ? *CurrentList : ForegroundList; }
-        auto overlay() noexcept -> DrawList & { return OverlayList; }
 
         auto renderArrow(Vector2 center, ArrowDirection direction, Pixel color, float size) noexcept -> void {
             DrawList &list = drawList();
@@ -958,37 +935,23 @@ namespace ReZeroGui {
         // 窗口几何（保留原有行为）
         //===------------------------------------------------------------------===//
 
+        /// 标题栏上的折叠把手（只有绘制和命中折叠按钮需要它）。
         struct WindowGeometry {
-            float titleBarHeight = 0.0f;
-            Rect titleBar;
             Rect collapseTriangle;
             Id collapseId = InvalidId;
             bool hasCollapseHandle = false;
-            Rect body;
-            Vector2 contentMin;
-            Vector2 contentMax;
-            bool skipItems = false;
         };
 
         auto windowGeometry(const WindowDescription &window) const noexcept -> WindowGeometry {
             WindowGeometry geometry;
-            geometry.titleBarHeight = window.hasTitleBar ? Style.fontSize + Style.framePadding.y * 2.0f : 0.0f;
-            geometry.titleBar = Rect(window.rect.x, window.rect.y, window.rect.width, geometry.titleBarHeight);
-            const float triangleSize = Style.fontSize * 0.6f;
             geometry.collapseId = hashCombine(window.id, Id(0x85EBCA77u));
-            geometry.collapseTriangle = Rect(geometry.titleBar.x + Style.framePadding.x,
-                                             geometry.titleBar.y + geometry.titleBarHeight * 0.5f - triangleSize * 0.5f,
-                                             triangleSize, triangleSize);
             geometry.hasCollapseHandle = window.hasTitleBar && window.drawBackground;
-            geometry.body = Rect(window.rect.x, window.rect.y, window.rect.width, window.rect.height);
-            geometry.contentMin =
-                Vector2(window.rect.x + window.padding.x, window.rect.y + geometry.titleBarHeight + window.padding.y);
-            geometry.contentMax =
-                Vector2(maximum(geometry.contentMin.x, window.rect.x + window.rect.width - window.padding.x),
-                        maximum(geometry.contentMin.y, window.rect.y + window.rect.height - window.padding.y));
-            geometry.skipItems = window.collapsed;
-            if (window.collapsed) {
-                geometry.contentMax = geometry.contentMin;
+            if (window.hasTitleBar) {
+                const float titleBarHeight = Style.fontSize + Style.framePadding.y * 2.0f;
+                const float triangleSize = Style.fontSize * 0.6f;
+                geometry.collapseTriangle =
+                    Rect(window.rect.x + Style.framePadding.x,
+                         window.rect.y + titleBarHeight * 0.5f - triangleSize * 0.5f, triangleSize, triangleSize);
             }
             return geometry;
         }
@@ -1124,10 +1087,6 @@ namespace ReZeroGui {
             Id windowId = InvalidId;
         };
 
-        struct PopupPaintData {
-            Id id = InvalidId;
-        };
-
         struct PopupRecord {
             Id id = InvalidId;
             PopupOptions options;
@@ -1204,20 +1163,6 @@ namespace ReZeroGui {
             window.rect.x = params.position.x;
             window.rect.y = params.position.y;
             window.positionApplied = true;
-        }
-
-        bool windowIsCovered(Id windowId, Vector2 point) const noexcept {
-            for (std::size_t index = WindowOrder.size(); index > 0; --index) {
-                const Id above = WindowOrder[index - 1];
-                if (above == windowId) {
-                    return false;
-                }
-                const WindowDescription *window = findWindow(above);
-                if (window != nullptr && window->drawnFrame + 1 >= FrameIndex && window->rect.contains(point)) {
-                    return true;
-                }
-            }
-            return false;
         }
 
         void bringWindowToFront(Id windowId) noexcept {
@@ -1501,15 +1446,11 @@ namespace ReZeroGui {
             }
         }
 
-        void bodyRemember(Node &node) noexcept {
-            ScrollStates::Slot &slot = scrollSlot(node);
-            slot.viewport = node.rect;
-            slot.viewportValid = true;
-        }
-
         void rememberScrollViewport(Node &node) noexcept {
             if (node.scroll) {
-                bodyRemember(node);
+                ScrollStates::Slot &slot = scrollSlot(node);
+                slot.viewport = node.rect;
+                slot.viewportValid = true;
             }
             for (Node *child = node.firstChild; child != nullptr; child = child->nextSibling) {
                 rememberScrollViewport(*child);
@@ -1752,20 +1693,6 @@ namespace ReZeroGui {
             ctx.renderText(Vector2(titleX, titleY), title, ctx.Style.pixel(PixelIndex::Text), ctx.font(), 0.0f);
         }
 
-        static void interactWindow(Context &ctx, Node &node) noexcept {
-            auto *data = static_cast<WindowPaintData *>(node.data);
-            if (data == nullptr) {
-                return;
-            }
-            WindowDescription *window = ctx.findWindow(data->windowId);
-            if (window == nullptr) {
-                return;
-            }
-            // 置顶在 beginFrame() 里按上一帧矩形处理：那里改 WindowOrder 不会和本帧的
-            // 遍历顺序打架。
-            (void)window;
-        }
-
         static void interactTitleBar(Context &ctx, Node &node) noexcept {
             auto *data = static_cast<WindowPaintData *>(node.data);
             if (data == nullptr) {
@@ -1822,11 +1749,6 @@ namespace ReZeroGui {
             }
         }
 
-        static void interactPopup(Context &ctx, Node &node) noexcept {
-            (void)ctx;
-            (void)node;
-        }
-
         //===------------------------------------------------------------------===//
         // 数据
         //===------------------------------------------------------------------===//
@@ -1873,7 +1795,6 @@ namespace ReZeroGui {
 
         InplaceVector<FontAtlasTexture, 8> fontTextures;
 
-        TextData *MeasuringText = nullptr;
 
 
         friend class Ui;

@@ -1191,18 +1191,14 @@ namespace ReZeroGui {
         }
         WindowScope &size(float width, float height) noexcept {
             Params.size = Vector2(width, height);
-            Params.hasWidth = true;
-            Params.hasHeight = true;
             return *this;
         }
         WindowScope &width(float value) noexcept {
             Params.size.x = value;
-            Params.hasWidth = true;
             return *this;
         }
         WindowScope &height(float value) noexcept {
             Params.size.y = value;
-            Params.hasHeight = true;
             return *this;
         }
         WindowScope &maxHeight(float value) noexcept {

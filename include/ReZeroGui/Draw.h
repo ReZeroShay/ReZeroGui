@@ -15,7 +15,7 @@ namespace ReZeroGui {
         std::uint32_t width = 0;
         std::uint32_t height = 0;
     };
-    enum class ResourceCmdType : uint8_t { CreateTexture, UpdateTexture, DestroyTexture };
+    enum class ResourceCmdType : uint8_t { CreateTexture, UpdateTexture };
 
     // 从 UI 层传递到后端的纹理生命周期请求。
     //
@@ -81,18 +81,6 @@ namespace ReZeroGui {
             textureList.push_back(command);
         }
 
-        /// Queues the release of a texture previously handed out by createTexture.
-        /// Destroying an unknown or already destroyed handle is a no-op.
-        void destroyTexture(TextureId handle) noexcept {
-            if (handle == InvalidTexture) {
-                return;
-            }
-            ResourceCmd command;
-            command.type = ResourceCmdType::DestroyTexture;
-            command.handle = handle;
-            textureList.push_back(command);
-        }
-
         auto span() const noexcept -> Span<const ResourceCmd> { return textureList.span(); }
 
       private:
@@ -145,8 +133,6 @@ namespace ReZeroGui {
     struct DrawList {
         // 1.57079632679 ≈ π / 2 = 90°
         static constexpr float halfPI = 1.57079632679f;
-        static constexpr float pi = 3.14159265359f;
-        static constexpr float threeHalfPI = 4.71238898038f;
         static constexpr float twoPi = 6.28318530718f;
 
         // 圆形抗锯齿边缘的宽度，单位为像素。
@@ -168,20 +154,6 @@ namespace ReZeroGui {
             clipStack.clear();
         }
 
-        /// 把另一批命令原样追加到末尾。
-        ///
-        /// 只搬命令，顶点和索引留在原地：每条命令自带它要绘制的索引区间（indexOffset /
-        /// indexCount，其中的索引是绝对的顶点引用），而渲染端只按命令数组的顺序遍历
-        /// （见 Dx11Impl 的 renderList），所以**命令数组的顺序就是绘制顺序**。
-        /// 于是把某个窗口的几何挪到别的层，只需要挪它的命令，搬顶点是白做的。
-        void appendCommands(Span<const DrawCommand> source) noexcept {
-            for (const DrawCommand &command : source) {
-                commands.push_back(command);
-            }
-        }
-
-        /// 丢掉所有命令，保留顶点和索引。窗口几何重排用它就地重建命令顺序。
-        void clearCommands() noexcept { commands.clear(); }
         auto addLine(Vector2 src, Vector2 dest, Pixel pixel, float thickness = 1.0f) noexcept {
             if (pixel.a <= 0.0f) {
                 return;
@@ -318,7 +290,6 @@ namespace ReZeroGui {
 
         auto currentClipRect() const noexcept -> Rect { return clipStack.empty() ? displayRect : clipStack.back(); }
 
-        auto clipDepth() const noexcept -> std::size_t { return clipStack.size(); }
 
         Span<const DrawVertex> currentVertices() const noexcept { return vertices.span(); }
         Span<const DrawIndex> currentIndices() const noexcept { return indices.span(); }

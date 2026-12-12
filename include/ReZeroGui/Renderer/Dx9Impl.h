@@ -122,14 +122,6 @@ namespace ReZeroGui {
 
         /// Releases the device texture behind `handle`, leaving the slot empty.
         /// Destroying an unknown or already destroyed handle is a no-op.
-        void destroyTexture(TextureId handle) noexcept {
-            TextureRecord *record = textureFor(handle);
-            if (record == nullptr) {
-                return;
-            }
-            releaseRecord(*record);
-        }
-
         /// Replays the UI context's texture lifetime requests, in order.
         void applyResourceCommands(Span<const ResourceCmd> commands) noexcept {
             for (const ResourceCmd &command : commands) {
@@ -139,9 +131,6 @@ namespace ReZeroGui {
                     break;
                 case ResourceCmdType::UpdateTexture:
                     updateTexture(command.handle, command.pixels, command.revision);
-                    break;
-                case ResourceCmdType::DestroyTexture:
-                    destroyTexture(command.handle);
                     break;
                 }
             }
