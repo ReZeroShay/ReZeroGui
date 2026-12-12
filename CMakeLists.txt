@@ -11,6 +11,8 @@ include(FetchContent)
 # Options
 # ----------------------------------------------------------------------
 
+option(REZEROGUI_BUILD_EXAMPLES "Build the ReZeroGui examples" OFF)
+
 message(STATUS "Build the ReZeroGui examples ${REZEROGUI_BUILD_EXAMPLES}")
 
 # ----------------------------------------------------------------------

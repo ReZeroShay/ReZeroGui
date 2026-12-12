@@ -6,7 +6,7 @@ A lightweight immediate mode GUI library for embedders.
 
 ## Requirements
 - A C++ compiler (MSVC, GCC or Clang)
-- CMake 3.32 or newer
+- CMake 3.25 or newer
 
 ## Layout
 
@@ -101,12 +101,14 @@ ui.keybind(u8"Jump").key(&jumpKey);
 auto row = ui.row({.gap = 8.0f, .alignY = Align::Center}).toggle(u8"aimbot", &aimbot);
 ui.switchMark(u8"##aimbot", &aimbot).trackSize(26.0f, 14.0f).accent(accent);  // 指示器
 ui.text(u8"Aimbot");                                             // 任意内容
-ui.spacer();
+auto filler = ui.column({.width = Sizing::grow()});              // 撑开剩余空间（没有 spacer 控件）
+filler.close();
 ui.text(u8"F1").color(dim);
 ```
 
 “文字在左、方块在右”就是把两行顺序换过来；整行都能点，不需要额外的属性。
-`LabelOptions` 现在只服务于 combo / input / keybind 这类“控件本体就是输入框”的控件。
+`LabelOptions`（`labelSide` / `labelWidth`）服务于 slider / combo / input / keybind：这些控件的
+“标签 + 输入区”是一起画出来的，标签位置只能由它们自己决定。
 
 文字还能指定行内对齐、行高和字间距（Clay 的 `textAlignment` / `lineHeight` / `letterSpacing`）：
 
@@ -149,11 +151,18 @@ ui.button(u8"Article 4")
 ## Windows / Popups / Scrolling
 
 ```cpp
-{
-    WindowScope window(ctx, u8"Panel");
-    window.position(40.0f, 40.0f).show([](Ui &ui) {
-        ui.text(u8"hello");
-    });
+// show() 在闭包结束时就关窗口：连续声明多个窗口不需要再套 {}。
+WindowScope window(ctx, u8"Panel");
+window.position(40.0f, 40.0f).show([](Ui &ui) {
+    ui.text(u8"hello");
+});
+
+// 手动 begin() / close() 也行（需要往窗口里追加内容时）。
+WindowScope log(ctx, u8"Log");
+if (log.begin()) {
+    Ui ui(ctx);
+    ui.text(u8"world");
+    log.close();
 }
 
 {
@@ -193,9 +202,9 @@ ReZeroGui 自己的 Dx11 宿主，不依赖 Clay 的 renderer）。启动后左�
 Clay 的 examples 目录比这里多，但去掉后端/platform 之后大多复用同一套布局：
 `introducing-clay-video-demo`、`GLES3-*`、`SDL2/SDL3-*`、`sokol-video-demo`、
 `win32_gdi`、`raylib-multi-context` 都是 video demo 或它的两遍绘制；`playdate` 是
-video demo 的缩小版；`cpp-project-example` 是构建示例。ReZeroGui 没有 image 元素
-和逐角圆角，所以图片用纯色占位块表示，圆角统一。
+video demo 的缩小版；`cpp-project-example` 是构建示例。
 
-## Gallery
+引擎仍然做不到：逐角圆角、逐边边框宽度、`betweenChildren` 边框、flex-wrap、
+grow 权重、文字两端对齐（详见 `HANDOFF.md` 的“已知缺口”）。
 
 ## Gallery

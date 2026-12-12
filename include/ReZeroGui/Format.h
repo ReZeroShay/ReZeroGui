@@ -335,7 +335,7 @@ namespace ReZeroGui {
         ///
         /// 落单的 "{" 或 "}" 一律按字面输出（std::format 会报错，这里选择宽容）。
         inline auto copySegment(Output &out, u8StringView format, std::size_t offset, bool stopAtPlaceholder,
-                                bool allowExcess = false) noexcept -> Scan {
+                                [[maybe_unused]] bool allowExcess = false) noexcept -> Scan {
             while (offset < format.size()) {
                 const char8_t current = format[offset];
                 const bool hasNext = offset + 1 < format.size();

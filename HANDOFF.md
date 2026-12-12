@@ -11,9 +11,16 @@
 ReZeroGui 的布局是 **Clay 风格的「声明 → 求解 → 绘制」flex**；控件 API 由 `Sizing` 驱动，
 开关类拆成「指示器（被动视图）+ 整块可点（容器行为）」；引擎已支持图片、多字体、
 文字对齐 / 行高 / 字间距、浮动元素、宽高比、最小尺寸。`examples/ClayDemos` 里有 **7 个示例**
-（6 个 Clay 移植 + 1 个原创作弊菜单），用真实字体和贴图渲染。**没有提交 git**，所有改动都在工作区。
+（6 个 Clay 移植 + 1 个原创作弊菜单），用真实字体和贴图渲染。所有改动都在工作区分支
+`refactor/simplify` 上（未合并回 master）。
 
-> 新会话先读：第 1~3 节（引擎 / 控件 / 弹窗）、**第 15 节（本轮状态与待办）**，
+> **2026-12-12 第五轮做了整体简化**：布局求解器合并成一套「按轴」实现（-227 行），
+> 控件 builder 抽公共基类 + 合并三个指示器 builder（-280 行），删掉一批 pre-flex 遗留
+> （Renderer.h / 纹理销毁通道 / 窗口几何 / DrawList 重排 / 死成员），把 `Span`/`Array`
+> 换成 `std::span`/`std::array`。**先读第 16 节**（本轮改了什么、API 有哪些变化、
+> 怎么验证、还能怎么继续简化），第 1~15 节是重构前的历史记录。
+>
+> 新会话先读：第 16 节 → 第 1~3 节（引擎 / 控件 / 弹窗）→ 第 6 节（待办），
 > 然后按第 7 节命令跑一遍测试。
 
 ---
@@ -32,6 +39,9 @@ ReZeroGui 的布局是 **Clay 风格的「声明 → 求解 → 绘制」flex**�
       5. resolveInteraction()  求解之后的命中测试（窗口按堆叠顺序，弹窗最后）
       6. paint                窗口进 foreground，弹窗进 overlay
 ```
+
+> 第五轮之后，第 0 步的 `solveSize()` 内部只有两遍：先宽度（`Axis::Row`），再高度（`Axis::Column`），
+> 两遍走同一个 `solveAxis()`。以前单独的 `measureHeights()` 阶段已删除，详见 §16.3。
 
 ### 1.2 文件
 
@@ -141,8 +151,9 @@ CMake 会把 `assets/` 拷到 exe 旁边，缺资源时 demo 静默退回默认�
 
 ## 6. 待办（按优先级）
 
-1. **combo / slider 语义**：`ComboBuilder::changed()` 现在返回“触发区被点击”而不是“选中项变化”；
-   `SliderBuilder::changed()` 映射到 held，且没有 `onCommit`（松手一次）。
+1. **combo / slider 语义**：`ComboBuilder::changed()` 已在第五轮修好（选中项变化那一帧为 true）；
+   `SliderBuilder::changed()` 仍然是“正在拖动”，并且没有 `onCommit`（松手一次）——如果要补，
+   建议和 `TextInputBuilder::onCommit` 用同一个语义。
 2. **键盘焦点导航**：没有 Tab/Shift+Tab、Enter/Space 激活、焦点环、弹窗焦点陷阱；
    目前只有文本输入聚焦和 keybind 监听。
 3. **引擎缺口**：逐角圆角 / 逐边边框 / flex-wrap / grow 权重 / 文字两端对齐。
@@ -533,3 +544,117 @@ D:\ReZeroGuiuild\_verify\examples\ClayDemos\ClayDemos.exe
 - **`Box` 有移动构造了**：`auto row = ui.row(...).toggle(...)` 才能存变量（链式返回右值引用）。
 - **`Box::toggle` 会把区域节点注册进 `IdNodes`**（`findNode` / 弹窗锚点可用）。
 - **弹窗/滚动细节**：`scrollbar = false` 才真的不画滚动条；滚动容器里**浮动子节点不跟随滚动**。
+
+---
+
+## 16. 2026-12-12 第五轮：整体简化（减少代码量 / 降低复杂度）
+
+> 目标：代码量和复杂度都涨上来了，要**减**、要保持轻量。手法只有三条：
+> ①同一件事只写一遍（轴参数化 / 公共基类）；②删掉没人用的 pre-flex 遗留；
+> ③能用标准库的就不自己造。**行为不变**：布局 / 绘制输出逐字节一致（见 16.4）。
+>
+> 本轮所有改动在分支 `refactor/simplify` 上，一个基线提交 `5941853`（重构前），
+> 之后每个主题一个提交，方便单独 review / revert。
+
+### 16.1 改了什么
+
+| 文件 | 之前 | 之后 | 变化 |
+|---|---:|---:|---|
+| `include/ReZeroGui/Layout.h` | 775 | 548 | **宽度 / 高度两套镜像代码合成一套「按轴」实现**；删掉整个 `measureHeights` 阶段（高度自顶向下求解，文字/宽高比在宽度定下来后现场量）；`attachPointPosition` + `attachSelfOffset` 合成一个 `attachFraction`；`positionChildren` 用主轴 / 交叉轴统一 |
+| `include/ReZeroGui/Ui.h` | 2402 | 2180 | 13 个 builder 抽 `detail::BuilderBase` / `detail::WidgetBase`（`width/height/maxWidth/disabled` 只写一遍）；三个指示器 builder 合成一个 `MarkBuilder`；slider / input / combo / keybind 的「标签 + 控件」骨架合成 `beginLabeledControl()`；`separator` / `separatorText` 没有可配置项，直接建节点（不再是 builder） |
+| `include/ReZeroGui/Context.h` | 1882 | 1803 | 删 `Renderer.h`、`destroyTexture` 通道、`WindowGeometry` 的死字段、`WindowDescription::titleBar/skipItems`、`WindowParams::hasWidth/hasHeight`、`PositionMode::Once`、`Context::beginRoot/endRoot/overlay/MeasuringText/windowIsCovered`、空的 `interactWindow/interactPopup`、`PopupPaintData`、`bodyRemember` |
+| `include/ReZeroGui/ReZeroLib.h` | 1635 | 1463 | `Span` = `std::span`、`Array` = `std::array`（删掉两个手写容器）；删掉坏掉的 `REZERO_CHECK/TRY`、`REZERO_NODISCARD/LIKELY/UNLIKELY`、`memcmp`、`FrameArena::used/capacity`、`ArrayList::front/back/resize`、`Rect` 的 5 个没人用的构造助手、`StringView` 别名 |
+| `include/ReZeroGui/Draw.h` | 654 | 625 | 删 `appendCommands` / `clearCommands` / `clipDepth`（窗口几何重排时代的遗留）、`pi` / `threeHalfPI`、`ResourceCmdType::DestroyTexture` |
+| `include/ReZeroGui/Renderer.h` | 25 | 删除 | 从未被采用的 `RendererLike` concept（三个后端都不满足它） |
+| `Renderer/Dx9|Dx11|Dx12Impl.h` | — | -11 行/个 | `destroyTexture` 分支（`destroyTexture()` 从来没人调用） |
+| `examples/Example.h` | 239 | 238 | `WindowScope::show()` 自己关窗口，去掉 5 个 `{}` 作用域；删掉「stretch toggle」残留、`ui.button(u8" ")` 空标签 hack、全局改样式不恢复、stderr 调试打印 |
+| `examples/ExampleHost.h`（新） | — | 179 | 四个示例共用的 Win32 宿主：DPI、窗口类、消息循环、`Context` + `Platform::Win32`、`WM_SIZE` 路由、帧计时、清理 |
+| `examples/Dx11Host.h`（新） | — | 109 | Dx11Example 与 ClayDemos 共用的 D3D11 设备 / swap chain / RTV / resize / present |
+| `examples/Dx{9,11,12}Example/main.cpp`、`ClayDemos/main.cpp` | 917 | 277 | 只留各自的后端 + 绘制回调；Dx9 / Dx12 各留一个小适配器（BeginScene/EndScene、自己的 swap chain） |
+
+库内代码（`include/`）合计约 **-620 行**，`Layout.h` 少 29%，`Ui.h` 少 9%，`ReZeroLib.h` 少 11%；
+`examples/` 的四个 main 从 917 行降到 277 行（-70%，公共宿主移到两个新头文件后仍净减 336 行）。
+
+### 16.2 API / 行为变化（都是有意的）
+
+1. **`ui.separator()` / `ui.separatorText()` 返回 `void`**。它们本来没有任何可配置项，
+   `Builder` 只是形式主义；调用点写法不变（`ui.separator();`）。
+2. **三个指示器合成一个 `MarkBuilder`**：`checkboxMark / radioMark / switchMark` 的名字和返回类型用法不变，
+   但 `.size() / .trackSize() / .accent() / .background() / .disabled()` 现在三种指示器都能调
+   （以前 `switchMark` 没有 `background()`、`checkboxMark` 没有 `trackSize()` 之类）。
+   传错也安全：`size()` 是边长，`trackSize()` 只对开关有意义。
+3. **builder 的尺寸选项统一**：`WidgetBase` 让 `width / height / maxWidth / disabled` 在
+   所有走 `WidgetBase` 的控件上都能调（以前有的只有 `width`、有的只有 `disabled`）。
+4. **`ComboBuilder::changed()` 名副其实了**：以前它读触发区的 clicked，而 combo 的触发区根本
+   没往 `InteractionStore` 里写过 → 永远 `false`；现在点选中项的那一帧返回 `true`，
+   触发区本身用 `open()` 查。`KeyBindBuilder::clicked()` 同理被修好。
+5. **`labelSide(Inline)` 对 combo 生效了**（以前 build 里写死 `Axis::Column`，setter 是空操作）；
+   `LabelOptions::gap / align` 两个从没被读过的字段删掉。
+6. **`WindowScope::show()` 在闭包结束时 `close()`**：连续声明多个窗口不需要再套 `{}`；
+   仍然保留手动 `begin() / close()` 的写法。
+7. `Node::intrinsicWidth / intrinsicHeight` 明确为**叶子自报的内容尺寸**（文字宽度、外部塞进来的
+   固定内容高度），容器不再往里写缓存；`detail::preferredWidth/Height` → `preferredSize(node, axis)`，
+   `assignWidths/assignHeights/assignChildrenWidths/…` → `solveAxis/solveChildren`。
+8. 删掉的公开小 API（确认 0 引用）：`Renderer.h`、`DrawList::{appendCommands,clearCommands,clipDepth}`、
+   `WindowParams::{hasWidth,hasHeight}`、`PositionMode::Once`、`Context::{beginRoot,endRoot,overlay}`、
+   `detail::scrollViewport`、`PopupFrameData/paintPopupFrame`、`SliderBuilder::hasMaximum`。
+   如果你的下游还在用，直接从 `refactor/simplify` 的前一个提交里拷贝回去即可。
+
+### 16.3 布局求解器现在长什么样
+
+```cpp
+solveSize(root, available):
+  solveAxis(root, Axis::Row,    available.x);   // 宽度：主轴上 Fixed/Percent → Fit → Grow 分配
+  solveAxis(root, Axis::Column, available.y);   // 高度：同一条代码路径，只是换了轴
+```
+
+`solveAxis` = `resolveSize`（自己多大）+ `solveChildren`（子节点怎么分）：
+- `node.config.axis != axis` → 交叉轴，每个子节点独立按父内容尺寸求解；
+- `node.scroll && axis == Column` → 子节点保持自然高度，超出交给滚动偏移；
+- 否则主轴分配：Fixed / Percent 先占、Fit 次之、Grow 分剩余。
+
+高度依赖宽度（文字换行 / 宽高比 / 文字行高），所以**必须先跑完宽度那一遍**；
+这也是以前要单独 `measureHeights()` 的原因——现在 `intrinsicSize(node, axis)` 现场递归算，
+一遍就够，顺序天然正确。`refreshChildrenHeights()` 仍然保留（窗口 body 高度被截断后重分配子节点）。
+
+### 16.4 怎么验证「行为没变」
+
+`build/_check/` 下新增三个快照工具（临时调试用，不在 CMake 里）：
+
+- `layout_dump.cpp`：跑 7 个 demo 各 3 帧，按节点树打印 `rect / size / padding / gap / min / clip / scroll / contentSize`；
+- `draw_dump.cpp`：打印 foreground + overlay 的每条 DrawCommand（clip / texture / indexRange）和每个顶点（pos / uv / color）；
+- `widgets_dump.cpp`：专门覆盖 slider / combo / input / keybind / mark / progress / separator / image 等控件组合。
+
+做法：`git worktree add build\_baseline_wt 5941853`，用同一个 `.cpp` 分别编 baseline 和当前头文件，
+`Compare-Object` 两份输出。本轮三次改动后都是 **IDENTICAL**（布局、顶点、命令全一致）。
+另外：`headless_test / layout_test / demo_smoke` 全过，`example_probe` 4 帧无断言。
+
+> 注意：`build\_check\build.bat` 直接调 cl，不受 Ninja 头文件依赖问题影响；
+> `build\_verify` 的 Ninja 仍然不跟踪头文件，全量验证要 `--clean-first`（见 §5）。
+
+### 16.5 还能继续简化（按性价比排序，都没做）
+
+1. **三个渲染后端共用纹理表 / 投影矩阵 / renderList**（`Dx9Impl.h` / `Dx11Impl.h` / `Dx12Impl.h`
+   里约 220~260 行是复制粘贴）。抽一个 `Renderer/RendererCommon.h`：`projectionMatrix()`、
+   `clipRectFor()`、`growCapacity()`、`compileBlob()`，纹理槽位用模板 `TextureTable<Record>`。
+   风险：只能靠全量构建 + 实机跑验证，没有无头测试。
+2. **`Context.h` 还是 1800 行的上帝对象**（窗口 / 弹窗 / 滚动 / 文字 / 字体图集 / 交互 / 绘制）。
+   可以按子系统拆成 `Text.h` / `Scroll.h` / `Window.h` / `Popup.h` / `Interaction.h`
+   （`inline` 成员函数移到各头文件，API 不变）。收益是可读性，总行数只减 ~100；
+   如果目标只是“轻量”，不拆也合理——现在一个 `ReZeroGui.h` 就能用。
+3. **`BasicStringView` → `std::u8string_view`、`Option` → `std::optional`、`Function` → 具体化**
+   （`Function<void(Ui&)>` 是唯一实例化）。再省 ~250 行，但 `std::optional::value()` 在
+   `/EHs-` 下是 abort（现在 `Font.h` 依赖 `.value()`），要逐个改 `has_value()` 判断。
+4. **滚动上限三套公式合一套**（`solveWindows` / `solvePopups` / `updateScrollRanges` 现在
+   padding 算法不一致，窗口和弹窗的滚动范围会差一个 padding）；顺手可以去掉
+   `WindowDescription` 的 scroll 字段，修掉窗口滚动“慢一帧”的滞后。**这是行为修正，不是纯重构**，
+   改完要重新截图对比。
+5. **`WindowGeometry` 每帧建两次**：把 titleBarHeight / collapse rect 缓存到 `WindowDescription`，
+   在 `solveWindows()` 里算一次。省 ~30 行 + 每窗口每帧几次哈希。
+6. **ClayDemos 内容裁剪**：第 3 个官网 demo 有 3 页同样的 section 骨架、第 7 个作弊菜单有 5 套同样
+   词汇的面板，删掉 2 页 / 2 套能省 ~250 行（纯内容，不影响引擎覆盖）。
+7. ~~**示例宿主去重**~~（本轮已做）：四个 `main.cpp` 的 Win32/D3D 宿主代码原来重复约 380 行
+   （Dx11 的 `main.cpp` 与 ClayDemos 的 79% 相同）。现在公共部分在
+   `examples/ExampleHost.h` + `examples/Dx11Host.h`，四个 main 合计 917 → 277 行。
+   验证：全量 Release 构建 9/9，四个 app 各跑 5 秒 + `MoveWindow` 缩放后仍存活；
+   与重构前的主程序逐帧截图对比：Dx9 / Dx12 像素完全一致，Dx11 只差右上角 FPS 数字。

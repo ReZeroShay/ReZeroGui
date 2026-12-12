@@ -44,10 +44,6 @@
 #    define REZERO_BREAK() ((void)0)
 #endif
 
-#define REZERO_NODISCARD [[nodiscard]]
-#define REZERO_LIKELY(x) (!!(x))
-#define REZERO_UNLIKELY(x) (!!(x))
-
 #if !defined(REZERO_ENABLE_ASSERT)
 #    if defined(NDEBUG)
 #        define REZERO_ENABLE_ASSERT 0
@@ -64,19 +60,6 @@
 #    define REZERO_ASSERT_MSG(expr, msg) ((void)0)
 #endif
 
-#define REZERO_CHECK(expr)                                                                                             \
-    do {                                                                                                               \
-        auto &&checked_ = (expr);                                                                                      \
-        if (!checked_)                                                                                                 \
-            return z::Error{checked_.error()};                                                                         \
-    } while (false)
-
-#define REZERO_TRY(name, expr)                                                                                         \
-    auto name##checked_ = (expr);                                                                                      \
-    if (!name##checked_)                                                                                               \
-        return z::Error{name##checked_.error()};                                                                       \
-    auto name = *name##checked_;                                                                                       \
-    (void)0
 
 namespace ReZeroGui {
 
@@ -396,25 +379,6 @@ namespace ReZeroGui {
             Cur = nullptr;
         }
 
-        [[nodiscard]] std::size_t used() const noexcept {
-            std::size_t total = 0;
-
-            for (const Block *block = Head; block != nullptr; block = block->next) {
-                total += block->offset;
-            }
-
-            return total;
-        }
-
-        [[nodiscard]] std::size_t capacity() const noexcept {
-            std::size_t total = 0;
-
-            for (const Block *block = Head; block != nullptr; block = block->next) {
-                total += block->capacity;
-            }
-
-            return total;
-        }
 
       private:
         static constexpr bool isValidAlignment(std::size_t alignment) noexcept {
@@ -681,7 +645,6 @@ namespace ReZeroGui {
         const Char *first = nullptr;
         size_type length = 0;
     };
-    using StringView = BasicStringView<char>;
     using u8StringView = BasicStringView<char8_t>;
 
     /// 定长数组（就是 std::array）。
@@ -1058,12 +1021,9 @@ namespace ReZeroGui {
 
         constexpr Vector2 position() const noexcept { return Vector2(x, y); }
         constexpr Vector2 size() const noexcept { return Vector2(width, height); }
-        constexpr Vector2 minPoint() const noexcept { return Vector2(x, y); }
         constexpr Vector2 maxPoint() const noexcept { return Vector2(x + width, y + height); }
         constexpr Vector2 center() const noexcept { return Vector2(x + width * 0.5f, y + height * 0.5f); }
 
-        constexpr float minX() const noexcept { return x; }
-        constexpr float minY() const noexcept { return y; }
         constexpr float maxX() const noexcept { return x + width; }
         constexpr float maxY() const noexcept { return y + height; }
 
@@ -1073,27 +1033,11 @@ namespace ReZeroGui {
             return point.x >= x && point.y >= y && point.x < x + width && point.y < y + height;
         }
 
-        constexpr bool contains(const Rect &other) const noexcept {
-            return other.x >= x && other.y >= y && other.maxX() <= maxX() && other.maxY() <= maxY();
-        }
 
         constexpr bool overlaps(const Rect &other) const noexcept {
             return other.x < maxX() && other.y < maxY() && other.maxX() > x && other.maxY() > y;
         }
 
-        constexpr Rect withPosition(Vector2 position) const noexcept {
-            return Rect(position.x, position.y, width, height);
-        }
-
-        constexpr Rect withSize(Vector2 size) const noexcept { return Rect(x, y, size.x, size.y); }
-
-        constexpr Rect withOffset(Vector2 offset) const noexcept {
-            return Rect(x + offset.x, y + offset.y, width, height);
-        }
-
-        constexpr Rect expanded(float amount) const noexcept {
-            return Rect(x - amount, y - amount, width + amount * 2.0f, height + amount * 2.0f);
-        }
 
         /// Intersection of this rectangle with \p other. May be empty.
         constexpr Rect intersected(const Rect &other) const noexcept {
