@@ -575,6 +575,17 @@ D:\ReZeroGuiuild\_verify\examples\ClayDemos\ClayDemos.exe
 库内代码（`include/`）合计约 **-620 行**，`Layout.h` 少 29%，`Ui.h` 少 9%，`ReZeroLib.h` 少 11%；
 `examples/` 的四个 main 从 917 行降到 277 行（-70%，公共宿主移到两个新头文件后仍净减 336 行）。
 
+精确行数（不含 `ProggyForever-Regular.h` 的字模数据和 `assets/`）：
+
+| 范围 | 重构前 | 重构后 | 变化 |
+|---|---:|---:|---:|
+| `include/`（库） | 12596 | 11809 | **-787（-6.2%）** |
+| `examples/` | 2831 | 2491 | **-340（-12.0%）** |
+| 合计 | 17100 | 15973 | **-1127（-6.6%）** |
+
+`git diff 5941853 HEAD --stat`：20 个文件，+1043 / -2034。
+删除的行里相当一部分是复制粘贴的求解器镜像、builder 样板和宿主样板，不是功能。
+
 ### 16.2 API / 行为变化（都是有意的）
 
 1. **`ui.separator()` / `ui.separatorText()` 返回 `void`**。它们本来没有任何可配置项，
@@ -626,8 +637,10 @@ solveSize(root, available):
 - `widgets_dump.cpp`：专门覆盖 slider / combo / input / keybind / mark / progress / separator / image 等控件组合。
 
 做法：`git worktree add build\_baseline_wt 5941853`，用同一个 `.cpp` 分别编 baseline 和当前头文件，
-`Compare-Object` 两份输出。本轮三次改动后都是 **IDENTICAL**（布局、顶点、命令全一致）。
-另外：`headless_test / layout_test / demo_smoke` 全过，`example_probe` 4 帧无断言。
+`Compare-Object` 两份输出。本轮三次改动后都是 **IDENTICAL**（布局、顶点、命令全一致；
+最后一次在全量改动之后重跑，仍是 IDENTICAL）。
+另外：`headless_test / layout_test / demo_smoke` 全过，`example_probe` 4 帧无断言；
+`build/_final` 全量 Release 构建 9/9（Dx9 / Dx11 / Dx12 / ClayDemos），四个 app 各跑 4 秒存活。
 
 > 注意：`build\_check\build.bat` 直接调 cl，不受 Ninja 头文件依赖问题影响；
 > `build\_verify` 的 Ninja 仍然不跟踪头文件，全量验证要 `--clean-first`（见 §5）。
