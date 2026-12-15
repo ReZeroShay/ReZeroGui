@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(ReZeroGui
     VERSION 0.1.0
-    DESCRIPTION "A lightweight immediate mode GUI library for embedders"
+    DESCRIPTION "A lightweight flex-first immediate mode GUI library for embedders"
     LANGUAGES CXX
 )
 include(FetchContent)

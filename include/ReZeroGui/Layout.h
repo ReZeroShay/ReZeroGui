@@ -75,7 +75,7 @@ namespace ReZeroGui {
     };
 
     struct NodeConfig {
-        /// 可选：控件身份，用于命中测试与弹窗锚点查询。
+        /// 显式身份。InvalidId 表示由 Context 按节点在树中的位置自动生成。
         Id id = InvalidId;
         Axis axis = Axis::Column;
         Sizing width = Sizing::fit();
@@ -146,6 +146,11 @@ namespace ReZeroGui {
 
         /// 浮动节点解析出来的附着目标（由 Context 在定位前填好）。
         Node *attachTargetNode = nullptr;
+
+        /// 自动身份用的子节点序号（本帧有效）：第 n 个子节点得到
+        /// hashCombine(父节点 id, n)。显式写 .id() 的节点不参与它的语义，
+        /// 但同样占一个序号，这样结构不变时后面兄弟的身份也稳定。
+        std::uint32_t autoChildCount = 0;
     };
 
     /// 把 \p child 追加到 \p parent 的末尾。

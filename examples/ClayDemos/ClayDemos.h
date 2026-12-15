@@ -113,6 +113,8 @@ namespace ClayDemos {
         int selected = 0;
         int document = 0;
         bool fileMenu = false;
+        /// 上一帧 File 按钮的悬停回调结果（按钮悬停每帧写 true，声明期消费并清空）。
+        bool fileHovered = false;
         float time = 0.0f;
 
         // Settings demo
@@ -162,6 +164,9 @@ namespace ClayDemos {
 
         // HeaderBar：File / Edit 靠左，Upload / Media / Support 靠右，中间是 grow 占位。
         {
+            // 读取上一帧的悬停回调结果，并清空给本帧帧末的 onHover 重新写入。
+            const bool fileHovered = State.fileHovered;
+            State.fileHovered = false;
             auto header = ui.row({.width = Sizing::grow(),
                                   .height = Sizing::fixed(60.0f),
                                   .padding = {16.0f, 16.0f, 0.0f, 0.0f},
@@ -171,11 +176,13 @@ namespace ClayDemos {
 
             // File 必须在这里就建出来：它的 id 是下拉菜单的锚点。先存进一个 ButtonBuilder
             // 变量的话，build 会推迟到作用域结束，按钮就会跑到行尾去（Clay 里它是第一个）。
-            const Id fileId = ui.button(u8"File##file")
-                                  .frame({.background = true, .color = COLOR_HEADER_BUTTON, .rounding = 5.0f})
-                                  .padding({16.0f, 16.0f, 8.0f, 8.0f})
-                                  .textColor(COLOR_WHITE)
-                                  .id();
+            const Id fileId = ui.ctx().id(u8"file");
+            ui.button(u8"File")
+                .id(fileId)
+                .frame({.background = true, .color = COLOR_HEADER_BUTTON, .rounding = 5.0f})
+                .padding({16.0f, 16.0f, 8.0f, 8.0f})
+                .textColor(COLOR_WHITE)
+                .onHover([](Ui &) { State.fileHovered = true; });
             Detail::headerButton(ui, u8"Edit");
             Detail::spacer(ui);
             Detail::headerButton(ui, u8"Upload");
@@ -184,12 +191,11 @@ namespace ClayDemos {
 
             // FileMenu：Clay 是悬停展开的，挂在按钮左下角、留 8px 间隙。只要指针还在按钮上，
             // 或者还在面板（连同那条缝）里，就保持展开；离开即收起。
-            const Id menuId = ui.ctx().id(u8"##fileMenu");
+            const Id menuId = ui.ctx().id(u8"fileMenu");
             const Vector2 mouse = ui.ctx().io().currentMousePosition();
             const Rect menuRect = ui.ctx().popupRect(menuId);
             const Rect menuHoverArea(menuRect.x, menuRect.y - 8.0f, menuRect.width, menuRect.height + 8.0f);
-            State.fileMenu =
-                ui.ctx().lastInteraction(fileId).hovered || (menuRect.height > 0.0f && menuHoverArea.contains(mouse));
+            State.fileMenu = fileHovered || (menuRect.height > 0.0f && menuHoverArea.contains(mouse));
 
             Popup menu(ui, {.id = menuId,
                             .trigger = fileId,
@@ -200,11 +206,11 @@ namespace ClayDemos {
                             .padding = Padding::all(8.0f),
                             .gap = 0.0f,
                             .width = Sizing::fixed(200.0f)});
-            if (menu.begin()) {
-                Detail::dropdownItem(ui, u8"New");
-                Detail::dropdownItem(ui, u8"Open");
-                Detail::dropdownItem(ui, u8"Close");
-            }
+            menu.show([&](Ui &popupUi) {
+                Detail::dropdownItem(popupUi, u8"New");
+                Detail::dropdownItem(popupUi, u8"Open");
+                Detail::dropdownItem(popupUi, u8"Close");
+            });
         }
 
         // LowerContent：左侧固定 250 的 Sidebar，右侧吃满剩余宽高的文档区。
@@ -236,9 +242,9 @@ namespace ClayDemos {
             // 滚动区域自己不再画滚动条（Clay 这里只有 clip + 滚轮）。
             auto contentPanel = ui.column({.width = Sizing::grow(), .height = Sizing::grow()},
                                           {.background = true, .color = COLOR_PANEL});
-            ScrollArea content(ui, ui.ctx().id(u8"##videoMain"),
+            ScrollArea content(ui, ui.ctx().id(u8"videoMain"),
                                {.width = Sizing::grow(), .height = Sizing::grow(), .scrollbar = false});
-            if (content.begin()) {
+            {
                 auto column = ui.column({.width = Sizing::grow(), .padding = Padding::all(16.0f), .gap = 16.0f});
                 const Document &document = Documents[State.document];
                 ui.text(document.title).color(COLOR_WHITE).width(Sizing::grow());
@@ -312,9 +318,9 @@ namespace ClayDemos {
 
             auto contentPanel = ui.column({.width = Sizing::grow(), .height = Sizing::grow()},
                                           {.background = true, .color = Pixel::fromBytes(200, 200, 255)});
-            ScrollArea content(ui, ctx.id(u8"##sidebarMain"),
+            ScrollArea content(ui, ctx.id(u8"sidebarMain"),
                                {.width = Sizing::grow(), .height = Sizing::grow(), .scrollbar = false});
-            if (content.begin()) {
+            {
                 auto column = ui.column({.width = Sizing::grow(), .padding = Padding::all(16.0f), .gap = 16.0f});
 
                 // FloatingContainer：50% 宽、300 高、贴着滚动区顶部居中，浮在正文上面。
@@ -406,9 +412,9 @@ namespace ClayDemos {
                                     .height = Sizing::fixed(200.0f),
                                     .floating = true,
                                     .attachTo = blob4});
-            ScrollArea list(ui, ctx.id(u8"##sidebarBlobScroll"),
+            ScrollArea list(ui, ctx.id(u8"sidebarBlobScroll"),
                             {.width = Sizing::grow(), .height = Sizing::grow(), .scrollbar = false});
-            if (list.begin()) {
+            {
                 auto overlay = ui.column({.width = Sizing::fixed(300.0f),
                                           .height = Sizing::fixed(200.0f),
                                           .padding = Padding::all(16.0f),
@@ -556,9 +562,9 @@ namespace ClayDemos {
             ui.column({.width = Sizing::grow(), .height = Sizing::fixed(4.0f)}, {.background = true, .color = stripe});
         }
 
-        ScrollArea scroll(ui, ui.ctx().id(u8"##websiteScroll"),
+        ScrollArea scroll(ui, ui.ctx().id(u8"websiteScroll"),
                           {.width = Sizing::grow(), .height = Sizing::grow(), .scrollbar = true});
-        if (scroll.begin()) {
+        {
             auto content = ui.column({.width = Sizing::grow(), .gap = 0.0f});
 
             // LandingPage1Desktop：左右 50 留白，55% 文字 + 45% 的 5 张 hero 卡片。
@@ -1147,10 +1153,11 @@ namespace ClayDemos {
         }
 
         /// 一整行可点的开关：容器负责命中（Box::toggle），指示器只画（switchMark）。
+        /// id 是显式身份（稳定、可被外部引用），文字不参与；指示器自己用结构身份。
         inline void toggleRow(Ui &ui, u8StringView id, u8StringView label, bool *value, Pixel accent) {
-            auto row = rowLine(ui).toggle(id, value);
+            auto row = rowLine(ui).id(id).toggle(value);
             caption(ui, label, textDim);
-            ui.switchMark(id, value).trackSize(26.0f, 14.0f).accent(accent);
+            ui.switchMark(value).trackSize(26.0f, 14.0f).accent(accent);
         }
 
         inline void barRow(Ui &ui, u8StringView label, float ratio, u8StringView value, Pixel accent) {
@@ -1208,8 +1215,8 @@ namespace ClayDemos {
 
             divider(ui);
             auto footer = ui.row({.width = Sizing::grow(), .gap = 6.0f});
-            action(ui, u8"APPLY##trainerApply", green, true);
-            action(ui, u8"RESET##trainerReset", green, false);
+            action(ui, u8"APPLY", green, true);
+            action(ui, u8"RESET", green, false);
             footer.close();
             panel.close();
         }
@@ -1217,7 +1224,7 @@ namespace ClayDemos {
         // -- B：带 tab 的面板（tab 可点，内容两列 + 子区块） ---------------------
         inline void tabbedPanel(Ui &ui) {
             const Pixel accent = cyan;
-            const u8StringView tabs[] = {u8"AIM##tabAim", u8"VIS##tabVis", u8"MISC##tabMisc", u8"CFG##tabCfg"};
+            const u8StringView tabs[] = {u8"AIM", u8"VIS", u8"MISC", u8"CFG"};
 
             auto panel = shellBox(ui, 372.0f, accent);
 
@@ -1302,8 +1309,8 @@ namespace ClayDemos {
 
             divider(ui);
             auto footer = ui.row({.width = Sizing::grow(), .gap = 6.0f});
-            action(ui, u8"APPLY##tabApply", accent, true);
-            action(ui, u8"SAVE CFG##tabSave", accent, false);
+            action(ui, u8"APPLY", accent, true);
+            action(ui, u8"SAVE CFG", accent, false);
             footer.close();
             panel.close();
         }
@@ -1339,19 +1346,19 @@ namespace ClayDemos {
 
             auto columns = ui.row({.width = Sizing::grow(), .gap = 5.0f});
             auto left = ui.column({.width = Sizing::grow(), .gap = 5.0f});
-            quickChip(ui, u8"AIM##quickAim", 0, accent);
-            quickChip(ui, u8"MOVE##quickMove", 2, accent);
+            quickChip(ui, u8"AIM", 0, accent);
+            quickChip(ui, u8"MOVE", 2, accent);
             left.close();
             auto right = ui.column({.width = Sizing::grow(), .gap = 5.0f});
-            quickChip(ui, u8"VIS##quickVis", 1, accent);
-            quickChip(ui, u8"CFG##quickCfg", 3, accent);
+            quickChip(ui, u8"VIS", 1, accent);
+            quickChip(ui, u8"CFG", 3, accent);
             right.close();
             columns.close();
 
             divider(ui);
             toggleRow(ui, u8"noclip", u8"noclip", &noclip, accent);
             barRow(ui, u8"speed", 0.72f, u8"1.8x", accent);
-            action(ui, u8"PANIC##quickPanic", accent, true);
+            action(ui, u8"PANIC", accent, true);
             panel.close();
         }
 
@@ -1398,7 +1405,7 @@ namespace ClayDemos {
             barRow(ui, u8"Speed", 0.70f, u8"", accent);
             barRow(ui, u8"Jump", 0.45f, u8"", accent);
             toggleRow(ui, u8"godMode", u8"God", &godMode, accent);
-            action(ui, u8"SAVE##minimalSave", accent, true);
+            action(ui, u8"SAVE", accent, true);
             minimal.close();
 
             column.close();
@@ -1431,8 +1438,8 @@ namespace ClayDemos {
             divider(ui);
 
             auto chips = ui.row({.width = Sizing::grow(), .gap = 5.0f});
-            const u8StringView hotbarLabels[] = {u8"ESP##hotEsp", u8"AIM##hotAim", u8"SPEED##hotSpeed",
-                                                 u8"GOD##hotGod", u8"FLY##hotFly", u8"NOCLIP##hotNoclip"};
+            const u8StringView hotbarLabels[] = {u8"ESP", u8"AIM", u8"SPEED",
+                                                 u8"GOD", u8"FLY", u8"NOCLIP"};
             const bool active[] = {true, true, false, false, true, false};
             for (int index = 0; index < static_cast<int>(std::size(hotbarLabels)); ++index) {
                 hotbarChip(ui, hotbarLabels[index], active[index], accent);
@@ -1450,7 +1457,7 @@ namespace ClayDemos {
             bar(ui, 0.50f, accent, 64.0f);
             caption(ui, u8"110", accent);
             fov.close();
-            action(ui, u8"RESET##hotbarReset", accent, false, Sizing::fixed(80.0f));
+            action(ui, u8"RESET", accent, false, Sizing::fixed(80.0f));
             sliders.close();
 
             panel.close();
@@ -1461,9 +1468,9 @@ namespace ClayDemos {
         auto page = ui.column({.width = Sizing::grow(), .height = Sizing::grow()},
                               {.background = true, .color = Cheat::sunken});
 
-        ScrollArea scroll(ui, ui.ctx().id(u8"##cheatMenus"),
+        ScrollArea scroll(ui, ui.ctx().id(u8"cheatMenus"),
                           {.width = Sizing::grow(), .height = Sizing::grow(), .scrollbar = false});
-        if (scroll.begin()) {
+        {
             auto content = ui.column({.width = Sizing::grow(), .padding = Padding::all(16.0f), .gap = 14.0f});
 
             auto header = ui.row({.width = Sizing::grow(), .gap = 10.0f, .alignY = Align::Center});
@@ -1510,12 +1517,14 @@ namespace ClayDemos {
 
         {
             WindowScope navigation(ctx, u8"Clay demos");
-            navigation.position(16.0f, 16.0f).width(230.0f).height(display.y - 32.0f).show([](Ui &ui) {
+            navigation.id(u8"navigation").position(16.0f, 16.0f).width(230.0f).height(display.y - 32.0f).show([](Ui &ui) {
                 ui.text(u8"Ported examples").width(Sizing::grow());
                 ui.separator();
                 for (int index = 0; index < static_cast<int>(std::size(DemoNames)); ++index) {
                     ui.button(DemoNames[index]).width(Sizing::grow()).onClick([index](Ui &) {
                         State.selected = index;
+                        State.fileMenu = false;
+                        State.fileHovered = false;
                     });
                 }
                 ui.separator();
@@ -1525,7 +1534,7 @@ namespace ClayDemos {
 
         {
             WindowScope demo(ctx, DemoNames[State.selected]);
-            demo.position(262.0f, 16.0f).width(display.x - 278.0f).height(display.y - 32.0f).show([](Ui &ui) {
+            demo.id(u8"demo").position(262.0f, 16.0f).width(display.x - 278.0f).height(display.y - 32.0f).show([](Ui &ui) {
                 DrawFunctions[State.selected](ui);
             });
         }

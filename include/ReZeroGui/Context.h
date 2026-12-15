@@ -19,8 +19,8 @@
 //   4. 求解之后的交互（命中测试）与绘制。
 //
 // 这样父容器可以在子节点全部声明完之后再决定它们的位置和大小，也就是 Clay 的
-// flex 语义；代价是控件的交互结果只能在帧末产生，.clicked() 这类轮询式查询
-// 返回的是上一帧的结果，主路径是 onClick / onChange 回调。
+// flex 语义；代价是控件的交互结果只能在帧末产生，因此交互通过 onClick / onChange /
+// onCommit 回调交给调用方，不提供"上一帧结果"式的轮询查询。
 
 namespace ReZeroGui {
 
@@ -67,7 +67,6 @@ namespace ReZeroGui {
     };
 
     enum class ArrowDirection : std::uint8_t {
-        Right,
         Down,
         Up,
     };
@@ -121,6 +120,8 @@ namespace ReZeroGui {
     inline constexpr std::size_t NoWindow = static_cast<std::size_t>(-1);
 
     struct WindowParams {
+        /// 显式窗口身份。InvalidId 时按窗口声明顺序自动生成；显示标题不参与身份。
+        Id id = InvalidId;
         u8StringView title;
         Vector2 position{0.0f, 0.0f};
         /// Negative means "not specified".
@@ -132,9 +133,6 @@ namespace ReZeroGui {
         bool hasTitleBar = true;
         bool movable = true;
         bool drawBackground = true;
-        bool hasCollapsed = false;
-        bool collapsed = false;
-        const bool *openState = nullptr;
     };
 
     struct WindowDescription {
@@ -147,7 +145,6 @@ namespace ReZeroGui {
         bool hasTitleBar = true;
         bool movable = true;
         bool drawBackground = true;
-        bool collapsed = false;
         bool positionApplied = false;
         std::uint32_t drawnFrame = 0;
 
@@ -205,11 +202,22 @@ namespace ReZeroGui {
             node->interact = interact;
             node->data = data;
             if (OpenContainer != nullptr) {
+                // 结构化身份：父节点 id + 在兄弟中的序号。显式 id 的节点也占一个序号，
+                // 这样增删一个显式节点不会改变其它节点的自动身份。
+                const Id autoId =
+                    hashCombine(OpenContainer->config.id, Id(0x9E3779B9u) + OpenContainer->autoChildCount);
+                OpenContainer->autoChildCount += 1;
+                if (node->config.id == InvalidId) {
+                    node->config.id = autoId;
+                }
                 appendChild(*OpenContainer, *node);
+            } else if (node->config.id == InvalidId) {
+                // 根节点理论上都有显式身份（窗口 / 弹窗）；这里只是兜底，避免出现无效 id。
+                node->config.id = hashCombine(Id(0x9E3779B9u), rootAutoCount);
+                rootAutoCount += 1;
             }
-            if (config.id != InvalidId) {
-                IdNodes.push_back(node);
-            }
+            // 每个节点都按自己的身份可查：自动身份的节点也能当弹窗锚点 / attachTo 目标。
+            IdNodes.push_back(node);
             return *node;
         }
 
@@ -280,15 +288,14 @@ namespace ReZeroGui {
         //===------------------------------------------------------------------===//
 
         auto beginWindow(const WindowParams &params) noexcept -> bool {
-            if (params.openState != nullptr && !*params.openState) {
-                return false;
-            }
             if (WindowDepth != 0) {
                 REZERO_ASSERT_MSG(false, "a window cannot be declared inside another window");
                 return false;
             }
 
-            const std::size_t index = findOrCreateWindow(id(labelId(params.title)));
+            const Id windowId =
+                params.id != InvalidId ? params.id : hashCombine(Id(0x5A17C0DEu), windowAutoCount++);
+            const std::size_t index = findOrCreateWindow(windowId);
             if (index == NoWindow) {
                 REZERO_ASSERT_MSG(false, "beginWindow: no room for another window");
                 return false;
@@ -302,11 +309,6 @@ namespace ReZeroGui {
             window.drawBackground = params.drawBackground;
             window.maxHeight = params.maxHeight;
             window.padding = params.padding.x < 0.0f ? Style.windowPadding : params.padding;
-            if (!window.hasTitleBar) {
-                window.collapsed = false;
-            } else if (params.hasCollapsed) {
-                window.collapsed = params.collapsed;
-            }
 
             // 根节点：宽度固定 / 自适应内容，高度自适应内容。
             NodeConfig rootConfig;
@@ -341,9 +343,10 @@ namespace ReZeroGui {
             bodyConfig.gap = Style.itemSpacing.y;
             bodyConfig.clip = true;
             Node &body = newNode(bodyConfig, nullptr, nullptr, nullptr);
-            // 只有显式给了 maxHeight 的窗口才把 body 当滚动容器；固定高度的窗口
-            // 让子节点用 Grow 填满窗口，而不是退化成"内容多高就多高"。
-            body.scroll = params.maxHeight > 0.0f;
+            // 没有显式高度（自动高度 / maxHeight）的窗口把 body 当滚动容器：
+            // 内容超出可用高度时溢出而不是把后面的子节点压成 0 高；固定高度的窗口
+            // 让子节点用 Grow 填满窗口。
+            body.scroll = params.maxHeight > 0.0f || params.size.y < 0.0f;
             body.scrollbar = true;
             body.scrollId = hashCombine(window.id, Id(0x5C7001u));
             window.body = &body;
@@ -451,6 +454,8 @@ namespace ReZeroGui {
             ScrollCandidates.clear();
             OpenContainer = nullptr;
             WindowDepth = 0;
+            rootAutoCount = 0;
+            windowAutoCount = 0;
             keyboardCapture = false;
             CurrentList = nullptr;
             CurrentRoot = nullptr;
@@ -604,9 +609,6 @@ namespace ReZeroGui {
             }
             return result;
         }
-
-        /// 上一帧解析出来的交互结果（供 .clicked() 这类轮询式查询）。
-        auto lastInteraction(Id id) const noexcept -> InteractionSnapshot { return state.interactions.get(id); }
 
         void claimMouse(Id id) noexcept {
             state.interaction.active = id;
@@ -830,10 +832,6 @@ namespace ReZeroGui {
                 list.addTriangleFilled(Vector2(center.x - size, center.y + size * 0.5f),
                                        Vector2(center.x + size, center.y + size * 0.5f),
                                        Vector2(center.x, center.y - size * 0.5f), color);
-            } else {
-                list.addTriangleFilled(Vector2(center.x - size * 0.5f, center.y - size),
-                                       Vector2(center.x - size * 0.5f, center.y + size),
-                                       Vector2(center.x + size * 0.5f, center.y), color);
             }
         }
 
@@ -922,38 +920,15 @@ namespace ReZeroGui {
         auto fonts() noexcept -> FontAtlas & { return Atlas; }
         auto font() noexcept -> FontId { return fonts().defaultFont(); }
 
-        /// 控件 id：标签哈希 + 当前窗口作用域。
+        /// 显式控件 id：seed 的哈希 + 当前窗口作用域。与显示文本无关。
         auto id(u8StringView seed) const noexcept -> Id { return hashCombine(idSeed(), hashString(seed)); }
+        /// 当前打开的窗口 id（没有窗口时为 InvalidId）。
+        auto currentWindowId() const noexcept -> Id { return WindowDepth != 0 ? CurrentWindowId : InvalidId; }
         auto idSeed() const noexcept -> Id {
             if (WindowDepth != 0) {
                 return CurrentWindowId;
             }
             return 2166136261u;
-        }
-
-        //===------------------------------------------------------------------===//
-        // 窗口几何（保留原有行为）
-        //===------------------------------------------------------------------===//
-
-        /// 标题栏上的折叠把手（只有绘制和命中折叠按钮需要它）。
-        struct WindowGeometry {
-            Rect collapseTriangle;
-            Id collapseId = InvalidId;
-            bool hasCollapseHandle = false;
-        };
-
-        auto windowGeometry(const WindowDescription &window) const noexcept -> WindowGeometry {
-            WindowGeometry geometry;
-            geometry.collapseId = hashCombine(window.id, Id(0x85EBCA77u));
-            geometry.hasCollapseHandle = window.hasTitleBar && window.drawBackground;
-            if (window.hasTitleBar) {
-                const float titleBarHeight = Style.fontSize + Style.framePadding.y * 2.0f;
-                const float triangleSize = Style.fontSize * 0.6f;
-                geometry.collapseTriangle =
-                    Rect(window.rect.x + Style.framePadding.x,
-                         window.rect.y + titleBarHeight * 0.5f - triangleSize * 0.5f, triangleSize, triangleSize);
-            }
-            return geometry;
         }
 
         auto findWindow(Id id) noexcept -> WindowDescription * {
@@ -978,6 +953,11 @@ namespace ReZeroGui {
         /// 这样 findNode / 弹窗锚点也能按这个 id 找到它。
         void registerNodeId(Node &node, Id nodeId) noexcept {
             node.config.id = nodeId;
+            for (Node *existing : IdNodes) {
+                if (existing == &node) {
+                    return;
+                }
+            }
             IdNodes.push_back(&node);
         }
 
@@ -1213,7 +1193,9 @@ namespace ReZeroGui {
                     continue;
                 }
                 Node &root = *window.root;
-                solveSize(root, DisplaySize);
+                // 自动高度 / 滚动的窗口只占屏幕里从当前位置往下的剩余高度，
+                // 免得贴底的滚动条跑到屏幕外。固定尺寸的窗口不受影响。
+                solveSize(root, Vector2(DisplaySize.x, maximum(32.0f, DisplaySize.y - window.rect.y)));
 
                 const float titleBarHeight =
                     window.hasTitleBar ? Style.fontSize + Style.framePadding.y * 2.0f : 0.0f;
@@ -1224,14 +1206,12 @@ namespace ReZeroGui {
                 // 最小宽度改变了根宽度时，重新分配一次，避免子节点还按旧宽度换行。
                 if (width > root.size.x + 0.5f) {
                     root.config.width = Sizing::fixed(width);
-                    solveSize(root, DisplaySize);
+                    solveSize(root, Vector2(DisplaySize.x, maximum(32.0f, DisplaySize.y - window.rect.y)));
                 }
                 root.size.x = width;
 
                 if (body != nullptr) {
-                    if (window.collapsed) {
-                        body->size.y = 0.0f;
-                    } else if (window.fixedSize.y >= 0.0f) {
+                    if (window.fixedSize.y >= 0.0f) {
                         body->size.y = maximum(0.0f, window.fixedSize.y - titleBarHeight);
                     } else if (window.maxHeight > 0.0f && body->size.y > window.maxHeight) {
                         body->size.y = window.maxHeight;
@@ -1241,9 +1221,7 @@ namespace ReZeroGui {
                     }
                 }
 
-                if (window.collapsed) {
-                    root.size.y = titleBarHeight;
-                } else if (window.fixedSize.y >= 0.0f) {
+                if (window.fixedSize.y >= 0.0f) {
                     root.size.y = maximum(window.fixedSize.y, Style.windowMinimumSize.y);
                 } else {
                     root.size.y = maximum(Style.windowMinimumSize.y,
@@ -1259,11 +1237,9 @@ namespace ReZeroGui {
                 if (body != nullptr) {
                     const Vector2 extent = contentExtent(*body);
                     window.scrollContentHeight = extent.y + paddingHeight(*body);
-                    window.scrollMaximum = maximum(
-                        0.0f, window.scrollContentHeight - maximum(0.0f, body->size.y - paddingHeight(*body)));
-                    if (window.collapsed) {
-                        window.scrollMaximum = 0.0f;
-                    }
+                    // 可滚动距离按内容区（去掉 padding）算；和 updateScrollRanges / 弹窗保持一致。
+                    window.scrollMaximum =
+                        maximum(0.0f, extent.y - maximum(0.0f, body->size.y - paddingHeight(*body)));
                     body->scrollMax = window.scrollMaximum;
                     body->contentSize = extent;
                 }
@@ -1337,9 +1313,8 @@ namespace ReZeroGui {
 
                 if (root.scroll) {
                     const Vector2 extent = contentExtent(root);
-                    root.scrollMax = maximum(
-                        0.0f, extent.y + paddingHeight(root) -
-                                  maximum(0.0f, root.size.y - paddingHeight(root)));
+                    root.scrollMax =
+                        maximum(0.0f, extent.y - maximum(0.0f, root.size.y - paddingHeight(root)));
                     root.contentSize = extent;
                 }
 
@@ -1667,27 +1642,16 @@ namespace ReZeroGui {
                 return;
             }
             const bool active = ctx.hoveredWindowId == window->id;
-            Pixel titleColor = ctx.Style.pixel(PixelIndex::TitleBackground);
-            if (window->collapsed) {
-                titleColor = ctx.Style.pixel(PixelIndex::TitleBackgroundCollapsed);
-            } else if (active) {
-                titleColor = ctx.Style.pixel(PixelIndex::TitleBackgroundActive);
-            }
+            const Pixel titleColor = active ? ctx.Style.pixel(PixelIndex::TitleBackgroundActive)
+                                            : ctx.Style.pixel(PixelIndex::TitleBackground);
             DrawList &list = ctx.drawList();
             list.addRectFilled(node.rect.position(), node.rect.maxPoint(), titleColor, ctx.Style.windowRounding,
                                DrawCorner::Top);
 
-            const WindowGeometry geometry = ctx.windowGeometry(*window);
-            ctx.renderArrow(geometry.collapseTriangle.center(),
-                            window->collapsed ? ArrowDirection::Right : ArrowDirection::Down,
-                            ctx.Style.pixel(PixelIndex::Text), geometry.collapseTriangle.width * 0.4f);
-
-            const u8StringView title = labelText(window->title);
+            const u8StringView title = window->title;
             const Vector2 titleSize = ctx.calculateTextSize(title);
-            const float available = node.rect.width - geometry.collapseTriangle.width -
-                                    ctx.Style.framePadding.x * 2.0f - ctx.Style.itemInnerSpacing.x;
-            const float titleX = node.rect.x + ctx.Style.framePadding.x + geometry.collapseTriangle.width +
-                                 ctx.Style.itemInnerSpacing.x +
+            const float available = node.rect.width - ctx.Style.framePadding.x * 2.0f;
+            const float titleX = node.rect.x + ctx.Style.framePadding.x +
                                  maximum(0.0f, (available - titleSize.x) * ctx.Style.windowTitleAlignX);
             const float titleY = node.rect.y + ctx.Style.framePadding.y;
             ctx.renderText(Vector2(titleX, titleY), title, ctx.Style.pixel(PixelIndex::Text), ctx.font(), 0.0f);
@@ -1701,15 +1665,6 @@ namespace ReZeroGui {
             WindowDescription *window = ctx.findWindow(data->windowId);
             if (window == nullptr) {
                 return;
-            }
-            const WindowGeometry geometry = ctx.windowGeometry(*window);
-            if (geometry.hasCollapseHandle) {
-                const InteractionResult collapse =
-                    ctx.clickBehavior(geometry.collapseTriangle, geometry.collapseId, true);
-                if (collapse.clicked) {
-                    window->collapsed = !window->collapsed;
-                    return;
-                }
             }
             if (!window->movable) {
                 return;
@@ -1789,6 +1744,8 @@ namespace ReZeroGui {
         Id CurrentWindowId = InvalidId;
         Id hoveredWindowId = InvalidId;
         std::size_t WindowDepth = 0;
+        std::uint32_t windowAutoCount = 0;
+        std::uint32_t rootAutoCount = 0;
 
         bool frameOpen = false;
         bool keyboardCapture = false;

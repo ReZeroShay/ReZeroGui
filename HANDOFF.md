@@ -1,6 +1,6 @@
 # ReZeroGui 重构交接文档
 
-> 生成时间：2026-12-12
+> 生成时间：2026-12-14
 > 用途：新会话继续 ReZeroGui 的布局重构 / Clay 示例移植工作。
 > 两个仓库：`D:\ReZeroGui`（被重构的库）、`D:\clay-main`（Clay 上游，作为参考和示例来源）。
 
@@ -9,19 +9,25 @@
 ## 0. 一句话现状
 
 ReZeroGui 的布局是 **Clay 风格的「声明 → 求解 → 绘制」flex**；控件 API 由 `Sizing` 驱动，
-开关类拆成「指示器（被动视图）+ 整块可点（容器行为）」；引擎已支持图片、多字体、
-文字对齐 / 行高 / 字间距、浮动元素、宽高比、最小尺寸。`examples/ClayDemos` 里有 **7 个示例**
-（6 个 Clay 移植 + 1 个原创作弊菜单），用真实字体和贴图渲染。所有改动都在工作区分支
-`refactor/simplify` 上（未合并回 master）。
+**显示内容与身份分开**（显式 `.id()` 或结构身份；没有 `##`），slider / input / combo / keybind
+不再自带标签；开关类拆成「指示器（被动视图）+ 整块可点（容器行为）」；作用域改为
+`show(闭包)` / RAII，不再暴露 begin/end。引擎已支持图片、多字体、文字对齐 / 行高 / 字间距、
+浮动元素、宽高比、最小尺寸。`examples/ClayDemos` 里有 **7 个示例**（6 个 Clay 移植 +
+1 个原创作弊菜单），用真实字体和贴图渲染。所有改动都在工作区分支 `refactor/simplify` 上
+（未合并回 master）。
 
 > **2026-12-12 第五轮做了整体简化**：布局求解器合并成一套「按轴」实现（-227 行），
 > 控件 builder 抽公共基类 + 合并三个指示器 builder（-280 行），删掉一批 pre-flex 遗留
 > （Renderer.h / 纹理销毁通道 / 窗口几何 / DrawList 重排 / 死成员），把 `Span`/`Array`
-> 换成 `std::span`/`std::array`。**先读第 16 节**（本轮改了什么、API 有哪些变化、
-> 怎么验证、还能怎么继续简化），第 1~15 节是重构前的历史记录。
+> 换成 `std::span`/`std::array`。
 >
-> 新会话先读：第 16 节 → 第 1~3 节（引擎 / 控件 / 弹窗）→ 第 6 节（待办），
-> 然后按第 7 节命令跑一遍测试。
+> **2026-12-14 第六轮把 API 语义改成 Flex 优先**：删掉标签身份、控件自带标签、
+> 上一帧轮询 API、窗口折叠 / 打开状态与 UI 作用域的 begin/end。**先读第 17 节**
+> （最新 API 与验证），第 1~16 节是历史记录；16.5 里的 `WindowGeometry` 缓存条目已在
+> 第 17 轮随窗口折叠一起删除。
+>
+> 新会话先读：第 17 节 → 第 1~3 节（引擎 / 控件 / 弹窗）→ 第 6 节（待办），
+> 然后按第 7 / 17 节命令跑一遍测试。
 
 ---
 
@@ -671,3 +677,150 @@ solveSize(root, available):
    `examples/ExampleHost.h` + `examples/Dx11Host.h`，四个 main 合计 917 → 277 行。
    验证：全量 Release 构建 9/9，四个 app 各跑 5 秒 + `MoveWindow` 缩放后仍存活；
    与重构前的主程序逐帧截图对比：Dx9 / Dx12 像素完全一致，Dx11 只差右上角 FPS 数字。
+
+---
+
+## 17. 2026-12-14 第六轮：去掉 ImGui 语义，改成 Flex 优先的 immediate-flex
+
+> 方向由用户确认：**保留** 每帧声明 + 帧末求解的 Clay 式 immediate-flex，不改持久节点树。
+> 本轮只改语义层 / 作用域层：显示内容与身份分开、控件不再自带标签、删上一帧轮询、
+> 作用域闭包化 / RAII 化、删窗口折叠与打开状态。`Layout.h` 求解器与三个渲染后端没动。
+> 仍在工作区分支 `refactor/simplify`，未 commit。
+
+### 17.1 身份模型（Id）
+
+- `Id.h` 只剩 `Id` / `InvalidId`；删除 `labelText` / `labelId` 与 `##` 约定。`##` 现在是普通文字。
+- 身份两种来源：
+  - 显式：builder / `Box` / `WindowScope` 的 `.id(u8StringView)` 或 `.id(Id)`。字符串 seed 走
+    `ctx.id(seed)`（窗口作用域）；已有 Id 直接传。
+  - 自动：`Context::newNode()` 用「父节点 id + 第几个子节点」生成；显式 id 节点也占一个序号。
+    `Node` 新增 `autoChildCount`。窗口没写 `.id()` 时用声明顺序（`0x5A17C0DEu` 盐）。
+- `newNode()` 现在把所有节点都放进 `IdNodes`（`registerNodeId` 会去重）：自动身份的节点也能
+  当弹窗 `trigger` / `attachTo` 目标；`findNode(id)` 对所有节点可用。
+- 自动身份是结构性的：**不动结构、只改显示文字**不会丢状态；增删同级节点会改变后面节点的身份。
+  拖拽、输入焦点、动画这类需要跨结构变化保持的状态请写 `.id()`。
+- `Box::toggle` 不再接收 id seed：命中区 id 就是容器自身 id。`mark` 用结构身份，不再和
+  整行开关共享 id。要引用就 `.id(u8"aim").toggle(&v)`。
+- 窗口标题不参与身份；`WindowScope::rect()`、`findWindow()` 都按显式 / 自动 id。
+- `IdNodes` 现在包含每个节点（包括文本 / 按钮内部的文字），`findNode` 线性扫描，量级仍是每帧节点数。
+
+### 17.2 控件 API
+
+- 删 `LabelOptions` / `WidgetOptions::label`；slider / input / combo / keybind **不再自带标签**
+  和内部 row/column，直接创建单个节点：
+
+  ```cpp
+  ui.slider<float>(&value).range(0.0f, 2.0f);
+  ui.inputText().buffer(name).hint(u8"name");
+  ui.combo().items(items).selected(&index);
+  ui.keybind().key(&key);
+  ui.checkboxMark(&value);
+  ui.radioMark(&selected, option);
+  ui.switchMark(&value);
+  ```
+
+  标签由调用方用 `ui.text()` 与 row / column 组合。`ui.button(u8"OK")` 仍把自己的文字当内容。
+- 删 `LabelOptions` 相关 setter（`labelSide` / `labelWidth` / `valueOnLabel`）。
+- 默认宽为 Grow 的控件现在会自报最小内在宽度，否则在 Fit 窗口里会被压成 0：
+  `detail::controlDefaultWidth(style) = style.fontSize * 8`；input / combo / progressBar 还取
+  文本 / 提示宽的最大值。progressBar 也补了 intrinsicWidth。
+- 删除 builder 的 `clicked()/hovered()/pressed()/changed()/open()/listening()/state()` 等
+  上一帧查询；删除 `InteractionStore`、`Context::lastInteraction()`。`InteractionSnapshot`
+  只保留为帧内 interact→paint 的临时字段。
+- 新增 `ButtonBuilder::onHover(callback)`：悬停期间每帧在帧末调用；**没有** onHoverEnd。
+  ClayDemos 的 File 悬停菜单原来靠 `ctx.lastInteraction(fileId).hovered`，现在声明期消耗
+  `State.fileHovered` 并清空，按钮的 onHover 在帧末置位——展开仍晚一帧，悬停进入菜单 / 离开
+  两个条件不变。`hover_menu_probe` 覆盖了这条路径。
+- 删 `ComboRowData::comboId`（只为已删的 `changed()` 存在）。
+
+### 17.3 作用域 API
+
+- `WindowScope`：只保留 `show(closure)`，删公开 `begin()/close()` 和析构关闭；
+  `.id(seed/Id)`、`.rect()`、`.id()` getter 保留。窗口标题栏拖动 / 置顶 / `pin` 仍保留。
+- `Popup`：只保留 `show(closure) -> bool`；删 `begin()/close()/dismissed()` 与析构。
+  内部 combo / keybind 与 ClayDemos 的 File 菜单都改成闭包。
+- `ScrollArea`：**构造即进入**（建外层滚动节点 + 内层列并压栈），析构关闭；删 `begin()`。
+  `close()` 仍公开以便提前结束。`ui.scrollArea(id, opts)` 工厂还在。
+  `id` 传 `InvalidId` 时自动沿用节点的结构身份（之前滚动状态会以 InvalidId 为键）。
+- `Context::beginWindow/endWindow/beginPopup/endPopup` 内部仍在，但不再是 UI 作者 API。
+
+### 17.4 窗口相关删除 / 修正
+
+- 删折叠：`WindowParams::{hasCollapsed,collapsed}`、`WindowDescription::collapsed`、
+  `WindowScope::{collapsed,open}`、`PixelIndex::TitleBackgroundCollapsed`、标题栏折叠箭头、
+  `WindowGeometry` / `windowGeometry()` 及相关分支；`ArrowDirection::Right` 也删了。
+  标题栏现在只画标题并支持拖动。
+- 删 `WindowParams::openState`；隐藏窗口用调用方条件声明。
+- **自动高度窗口现在是滚动容器**：`params.size.y < 0` 时 `body.scroll = true`。本轮把 Example
+  的标签拆成独立节点后主窗口内容超过屏幕，原行为会把后面的 Fit 子节点压成 0 高、内容重叠；
+  现在子节点保持自然高度、超出部分滚动。固定高度的窗口不滚动，子节点继续 Grow 填满。
+- 窗口求解可用高度改成 `max(32, displaySize.y - window.y)`，避免贴底滚动条跑出屏幕；
+  自动窗口高度会相应收紧。弹窗仍走原来的屏幕尺寸求解。
+- 顺手修了第 16.5 节第 4 项里的 padding 不一致：`solveWindows` / `solvePopups` 的滚动上限
+  从 `extent + padding - (size - padding)` 改成和 `updateScrollRanges` 一致的
+  `extent - (size - padding)`。否则自动滚动窗口内容刚好放下时也会多出一层 padding 的滚动条
+  （默认 20px）。这是行为修正；窗口内容尺寸没变，只是滚动上限正确了。
+- 保留未删：标题栏 / 拖动 / 置顶、`movable`、`background`、`pin`/`PositionMode`、`maxHeight`、
+  固定宽高。它们仍有调用点或用途。
+- `Style::TitleBackgroundCollapsed` 删除后有自定义色表的代码需一起删这一项。
+
+### 17.5 行数（不含字模与 assets）
+
+| 文件 | 第 5 轮后 | 第 6 轮后 | 变化 |
+|---|---:|---:|---:|
+| `Context.h` | 1803 | 1760 | -43 |
+| `Ui.h` | 2180 | 2112 | -68 |
+| `State.h` | 336 | 278 | -58 |
+| `Id.h` | 62 | 20 | -42 |
+| `Style.h` | 341 | 336 | -5 |
+| `Layout.h` | 548 | 553 | +5 |
+| `include/` 合计（不含字模） | 11809 | 11598 | **-211** |
+
+`git diff --stat`（库 + examples + CMake + Readme，不含 HANDOFF）：11 个文件，
++478 / -645，净 -167；本地被忽略的 `build/_check` 测试不计。`Ui.h` 的删除数包含折叠 / 轮询 /
+标签骨架以及大量逐控件重复代码，换成了新的作用域和 ID 逻辑。
+
+### 17.6 本地测试文件（被 .gitignore 忽略，但已迁移）
+
+- `build/_check/headless_test.cpp`：显式 id、`ScrollArea` 无 begin、mark/toggle 无标签；
+  还顺手修了窗口/按钮/滚动/combobox/input/keybind 的 id 来源。**注意** combo 测试仍用
+  `hashCombine(windowId, hashString("..."))` 算显式 id。
+- `build/_check/example_probe.cpp`：跑 `showExample()` 4 帧。
+- `build/_check/assets_probe.cpp` / `cheat_probe.cpp` / `spacer_probe.cpp`：窗口查找从标题 id
+  改成 `ctx.id(u8"demo")`（ClayDemos 的窗口现在显式 `.id("demo")`）。
+- 还没迁移的旧手工检查：`build/_check/widgets_dump.cpp`、`build/_check/layout_dump.cpp`
+  （依赖 5 轮前的 label API / 输出快照），以及 `build/` 根下的 `combo_check.cpp`、
+  `itemwidth_check.cpp`、`keybind_*_check.cpp` 等。它们不在 CMake 里；要重新跑快照需先更新。
+- `build/_check/build.bat` 的 `/Fd` 共用 `vc.pdb`，**不要并发跑多个 `build.bat`**；
+  D 盘满时会出现 `LNK1116` / 链接挂起。本轮删掉了 `build/_check` 的旧 `.pdb` / `.ilk` 释放空间。
+
+### 17.7 验证（本轮结束）
+
+| 检查 | 结果 |
+|---|---|
+| `headless_test`（新 API） | 全过（窗口 / 按钮 / 开关 / 滚动 / combo / 输入 / keybind / 弹窗 / 拖动窗口） |
+| `layout_test` | 全过 |
+| `demo_smoke`（7 个 demo，每 demo 3 帧） | 全部有几何 |
+| `example_probe`（4 帧） | 无断言 / 无崩溃 |
+| `hover_menu_probe`（File 悬停菜单） | 悬停两帧后打开；移到菜单内保持；离开后关闭 |
+| 全量 CMake Debug（examples ON） | Dx9 / Dx11 / Dx12 / ClayDemos 全部构建通过；四个 app 各跑 4 秒存活 |
+| 截图 | `build/_shots/round6_final_dx11.png`、`round6_final_clay.png` |
+
+> 全量构建在 `C:\Users\Shay\AppData\Local\Temp\rez_verify_20261214`（D 盘只剩几百 MB，
+> 别在 D 上 clean build）。配置命令与第 7 节相同，只是 `-B` 换到 C 盘、`-S D:\ReZeroGui`。
+> Ninja 不跟踪头文件（`/showIncludes` 是中文 locale，Ninja 认不出来），改 header 后
+> `cmake --build ...` 会说 no work to do，要 `--clean-first`。
+
+### 17.8 还没做 / 下一轮可做
+
+1. **Context 还是上帝对象**（1760 行：窗口 / 弹窗 / 滚动 / 文字 / 字体图集 / 交互 / 绘制）。
+   按子系统拆头文件（Text / Scroll / Window / Popup / Interaction）是 API 不变的纯整理，
+   这轮没做；先做语义层，避免一次改太多。
+2. **窗口管理器仍是核心内建**（标题栏、拖动、置顶、样式）。下一步可以把它降成
+   「根 surface + 可组合的标题栏 / 拖动交互」——这会改 WindowScope 的外部用法，值得单独一轮。
+3. 自动身份没有显式碰撞检测；同一作用域显式写两个相同 seed 仍会撞 id（和以前一样）。
+   `findNode()` 现在扫描全部节点，节点多时是线性开销（当前量级没问题）。
+4. 标签样式（同一控件文字 / 数值的内边距）现在完全由调用方的 flex 组合决定；
+   如果以后提供便捷包装函数，应放在示例 / 扩展层，而不是核心控件里。
+5. 窗口高度用 `display.y - window.y` 求解后，极大固定高度窗口仍可能超出屏幕（固定尺寸不裁剪）；
+   自动高度窗口已不会。弹窗仍按 display 尺寸夹取。

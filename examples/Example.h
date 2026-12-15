@@ -13,10 +13,10 @@ inline char8_t name[32] = u8"ReZero";
 inline float progress = 0.35f;
 inline Input::KeyCode duckKey = Input::KeyCode::None;
 
-inline int labelIdLeftClicks = 0;
-inline int labelIdRightClicks = 0;
-inline float labelIdVolume = 0.5f;
-inline bool labelIdEnabled = false;
+inline int resetLeftClicks = 0;
+inline int resetRightClicks = 0;
+inline float volumeValue = 0.5f;
+inline bool powerEnabled = false;
 
 inline const u8StringView shadingItems[] = {u8"Flat", u8"Smooth"};
 
@@ -63,22 +63,23 @@ inline void syncTheme(Context &ctx) {
 
 // 库只给两个原语：指示器（被动视图）+ 整块可点（容器行为）。
 // “复选框 + 文字”这种组合由调用方按需拼；下面三个函数就是示例里的写法，复制出去即可。
-inline void labeledCheckbox(Ui &ui, u8StringView label, bool *value) {
-    auto row = ui.row({.gap = 6.0f, .alignY = Align::Center}).toggle(label, value);
-    ui.checkboxMark(label, value);
-    ui.text(labelText(label));
+// 开关区域和指示器都用容器内的结构位置做身份，显示文字与身份无关。
+inline void labeledCheckbox(Ui &ui, u8StringView text, bool *value) {
+    auto row = ui.row({.gap = 6.0f, .alignY = Align::Center}).toggle(value);
+    ui.checkboxMark(value);
+    ui.text(text);
 }
 
-inline void labeledRadio(Ui &ui, u8StringView label, int *selected, int option) {
-    auto row = ui.row({.gap = 6.0f, .alignY = Align::Center}).toggle(label, selected, option);
-    ui.radioMark(label, selected, option);
-    ui.text(labelText(label));
+inline void labeledRadio(Ui &ui, u8StringView text, int *selected, int option) {
+    auto row = ui.row({.gap = 6.0f, .alignY = Align::Center}).toggle(selected, option);
+    ui.radioMark(selected, option);
+    ui.text(text);
 }
 
-inline void labeledSwitch(Ui &ui, u8StringView label, bool *value) {
-    auto row = ui.row({.gap = 6.0f, .alignY = Align::Center}).toggle(label, value);
-    ui.switchMark(label, value);
-    ui.text(labelText(label));
+inline void labeledSwitch(Ui &ui, u8StringView text, bool *value) {
+    auto row = ui.row({.gap = 6.0f, .alignY = Align::Center}).toggle(value);
+    ui.switchMark(value);
+    ui.text(text);
 }
 
 inline void drawDemo(Ui &ui) {
@@ -105,28 +106,38 @@ inline void drawDemo(Ui &ui) {
     ui.separatorText(u8"checkbox / switch");
     labeledCheckbox(ui, u8"Wireframe", &wireframe);
     labeledCheckbox(ui, u8"Show grid", &showGrid);
-    labeledSwitch(ui, u8"Power", &labelIdEnabled);
+    labeledSwitch(ui, u8"Power", &powerEnabled);
 
     ui.separatorText(u8"combo");
-    ui.combo(u8"Shading##combo").items(shadingItems).selected(&shading);
-    ui.combo(u8"Disabled##comboDisabled").items(shadingItems).selected(&shading).disabled();
-    ui.combo(u8"Scroll##comboScroll").items(longItems).selected(&longItemIndex);
+    ui.text(u8"Shading");
+    ui.combo().items(shadingItems).selected(&shading);
+    ui.text(u8"Disabled");
+    ui.combo().items(shadingItems).selected(&shading).disabled();
+    ui.text(u8"Scroll");
+    ui.combo().items(longItems).selected(&longItemIndex);
 
     ui.separatorText(u8"keybind");
-    ui.keybind(u8"Smooth1").key(&duckKey).onPress([](Ui &) { keybindPresses += 1; });
+    {
+        auto row = ui.row({.gap = 8.0f, .alignY = Align::Center});
+        ui.text(u8"Smooth1");
+        ui.keybind().key(&duckKey).onPress([](Ui &) { keybindPresses += 1; });
+    }
     ui.text(u8"keybind presses: {}", keybindPresses);
 
     ui.separatorText(u8"slider");
-    ui.slider<float>(u8"Exposure").value(&exposure).range(0.0f, 2.0f);
-    ui.slider<int>(u8"Samples").value(&samples).range(1, 16);
+    ui.text(u8"Exposure");
+    ui.slider<float>(&exposure).range(0.0f, 2.0f);
+    ui.text(u8"Samples");
+    ui.slider<int>(&samples).range(1, 16);
     {
         auto row = ui.row({.gap = 8.0f, .alignY = Align::Center});
-        ui.slider<float>(u8"##halfA").value(&exposure).range(0.0f, 2.0f).width(Sizing::grow());
-        ui.slider<float>(u8"##halfB").value(&progress).range(0.0f, 1.0f).width(Sizing::grow());
+        ui.slider<float>(&exposure).range(0.0f, 2.0f).width(Sizing::grow());
+        ui.slider<float>(&progress).range(0.0f, 1.0f).width(Sizing::grow());
     }
 
     ui.separatorText(u8"input / progress");
-    ui.inputText(u8"Name").buffer(name).hint(u8"type a name");
+    ui.text(u8"Name");
+    ui.inputText().buffer(name).hint(u8"type a name");
     ui.progressBar().fraction(progress).overlay(u8"35%");
 }
 
@@ -135,18 +146,16 @@ inline void drawDemo2(Ui &ui) {
     ui.button(u8"Click me").width(Sizing::grow()).onClick([](Ui &) { clickCount += 1; });
     // 顺序就是声明顺序：先放文字、再放指示器，就是“文字在左”。
     {
-        auto row = ui.row({.gap = 6.0f, .alignY = Align::Center}).toggle(u8"Power1##power", &labelIdEnabled);
+        auto row = ui.row({.gap = 6.0f, .alignY = Align::Center}).toggle(&powerEnabled);
         ui.text(u8"Power1");
-        ui.switchMark(u8"Power1##power", &labelIdEnabled);
+        ui.switchMark(&powerEnabled);
     }
 
     ui.separatorText(u8"scroll");
     {
-        ScrollArea area(ui, ui.ctx().id(u8"##scrollDemo"), {.height = Sizing::fixed(140.0f)});
-        if (area.begin()) {
-            for (int index = 0; index < 40; ++index) {
-                ui.text(u8"line {}", index);
-            }
+        ScrollArea area(ui, ui.ctx().id(u8"scrollDemo"), {.height = Sizing::fixed(140.0f)});
+        for (int index = 0; index < 40; ++index) {
+            ui.text(u8"line {}", index);
         }
     }
 
@@ -154,34 +163,34 @@ inline void drawDemo2(Ui &ui) {
     {
         auto row = ui.row({.gap = 8.0f, .alignX = Align::SpaceBetween, .alignY = Align::Center});
         ui.text(u8"reset");
-        ui.button(u8"reset##resetButton").width(Sizing::fixed(90.0f)).onClick([](Ui &) { clickCount = 0; });
+        ui.button(u8"reset").width(Sizing::fixed(90.0f)).onClick([](Ui &) { clickCount = 0; });
     }
 }
 
-inline void drawLabelIdDemo(Ui &ui) {
-    ui.separatorText(u8"two controls, one visible name");
-    ui.text(u8"left {}   right {}", labelIdLeftClicks, labelIdRightClicks);
+inline void drawIdentityDemo(Ui &ui) {
+    ui.separatorText(u8"same visible name, independent controls");
+    ui.text(u8"left {}   right {}", resetLeftClicks, resetRightClicks);
 
+    // 两个按钮文字相同；身份来自它们在节点树里的位置，因此不会撞 id。
     {
         auto row = ui.row({.gap = 8.0f});
-        ui.button(u8"Reset##left").onClick([](Ui &) { labelIdLeftClicks += 1; });
-        ui.button(u8"Reset##right").onClick([](Ui &) { labelIdRightClicks += 1; });
+        ui.button(u8"Reset").onClick([](Ui &) { resetLeftClicks += 1; });
+        ui.button(u8"Reset").onClick([](Ui &) { resetRightClicks += 1; });
     }
 
-    ui.separatorText(u8"the label may change, the identity may not");
-    char8_t volumeLabel[32];
-    std::snprintf(reinterpret_cast<char *>(volumeLabel), sizeof(volumeLabel), "Volume %.2f##volume",
-                  static_cast<double>(labelIdVolume));
-    ui.slider<float>(volumeLabel).value(&labelIdVolume).range(0.0f, 1.0f);
-    ui.text(u8"volume {}", labelIdVolume);
+    ui.separatorText(u8"label and identity are separate");
+    ui.text(u8"Volume {}", static_cast<double>(volumeValue));
+    // 显示文字是独立的 ui.text()；控件只有身份（.id）和绑定值，不画标签。
+    ui.slider<float>(&volumeValue).range(0.0f, 1.0f).id(u8"volume");
 
-    ui.separatorText(u8"other labelled controls work the same way");
-    labeledCheckbox(ui, u8"Enabled##enabled", &labelIdEnabled);
-    labeledSwitch(ui, u8"Power##power", &labelIdEnabled);
-    ui.inputText(u8"Name##name").buffer(name).hint(u8"type a name");
+    ui.separatorText(u8"other controls compose the same way");
+    labeledCheckbox(ui, u8"Enabled", &powerEnabled);
+    labeledSwitch(ui, u8"Power", &powerEnabled);
+    ui.text(u8"Name");
+    ui.inputText().buffer(name).hint(u8"type a name");
 
-    ui.separatorText(u8"content, not labels: ## is literal here");
-    ui.text(u8"text() draws content, so ## shows up as typed");
+    ui.separatorText(u8"text is content");
+    ui.text(u8"text() draws content literally, including ##");
     ui.text(u8"and formatting keeps it too: {} ## visible", 1);
 }
 
@@ -198,7 +207,7 @@ inline void showFPS(Context &ctx, uint32_t &frameCount) {
     }
     const auto displaySize = ctx.displaySize();
     WindowScope panel(ctx, u8"FPS");
-    panel.position(displaySize.x - 150.0f, 30.0f).titleBar(false).pin().show([](Ui &ui) {
+    panel.id(u8"fps").position(displaySize.x - 150.0f, 30.0f).titleBar(false).pin().show([](Ui &ui) {
         ui.text(u8"FPS: {}", fps);
     });
 }
@@ -207,7 +216,7 @@ inline void showExample(Context &ctx) {
     syncTheme(ctx);
 
     WindowScope main(ctx, u8"ReZeroGui");
-    main.position(40.0f, 40.0f).show(&drawDemo);
+    main.id(u8"main").position(40.0f, 40.0f).show(&drawDemo);
 
     // 这一个窗口演示"关掉圆角和边框"的外观；改完要恢复，别把样式漏给后面的窗口。
     const float savedRounding = ctx.style().frameRounding;
@@ -217,16 +226,16 @@ inline void showExample(Context &ctx) {
     ctx.style().frameBorderSize = 0.0f;
     ctx.style().windowBorderSize = 0.0f;
     WindowScope demo(ctx, u8"Demo");
-    demo.position(400.0f, 400.0f).show(drawDemo2);
+    demo.id(u8"demo").position(400.0f, 400.0f).show(drawDemo2);
     ctx.style().frameRounding = savedRounding;
     ctx.style().frameBorderSize = savedFrameBorder;
     ctx.style().windowBorderSize = savedWindowBorder;
 
-    WindowScope labels(ctx, u8"Labels##labels");
-    labels.position(760.0f, 40.0f).show(drawLabelIdDemo);
+    WindowScope labels(ctx, u8"Labels");
+    labels.id(u8"labels").position(760.0f, 40.0f).show(drawIdentityDemo);
 
-    WindowScope log(ctx, u8"Log##logWindow");
-    log.position(760.0f, 470.0f).maxHeight(240.0f).show([](Ui &ui) {
+    WindowScope log(ctx, u8"Log");
+    log.id(u8"logWindow").position(760.0f, 470.0f).maxHeight(240.0f).show([](Ui &ui) {
         for (int index = 0; index < 60; ++index) {
             ui.text(u8"entry {}", index);
         }

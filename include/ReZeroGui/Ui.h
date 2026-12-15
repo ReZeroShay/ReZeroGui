@@ -11,25 +11,18 @@
 // 控件 API（flex 版）
 //
 //   * 尺寸统一用 Sizing：Fit / Grow / Fixed / Percent；
-//   * 标签位置是显式选项（Above / Inline），不再靠 maxWidth + alignment 手工拼；
-//   * 交互在帧末求解之后发生：onClick / onChange / onCommit 是主路径，
-//     clicked() / changed() 返回上一帧结果；
+//   * 控件只画自己：slider / input / combo / keybind 不再自带标签，标签/说明由调用方
+//     用 row / column + ui.text() 组合；需要身份时写 .id()，显示文字不参与身份；
+//   * 交互在帧末求解之后发生，主路径是 onClick / onChange / onCommit 回调；
 //   * 容器（row / column）决定子控件的位置，控件自己不再计算 x/y。
 
 namespace ReZeroGui {
-
-    struct LabelOptions {
-        enum class Side : std::uint8_t { Above, Inline };
-        Side side = Side::Above;
-        Sizing width = Sizing::fit();
-    };
 
     struct WidgetOptions {
         Sizing width = Sizing::fit();
         Sizing height = Sizing::fit();
         float maxWidth = 0.0f;
         bool disabled = false;
-        LabelOptions label{};
     };
 
     struct LayoutOptions {
@@ -118,6 +111,9 @@ namespace ReZeroGui {
             return ctx.style().pixel(disabled ? PixelIndex::TextDisabled : PixelIndex::Text);
         }
 
+        /// 自定义标题栏的拖动行为：按住并拖动这个容器会移动它所在的窗口（见 Box::windowDrag）。
+        inline void interactWindowDrag(Context &ctx, Node &node) noexcept;
+
         inline auto buttonColor(const Context &ctx, InteractionSnapshot state, bool disabled) noexcept -> Pixel {
             if (disabled) {
                 return ctx.style().pixel(PixelIndex::Button) * 0.55f;
@@ -155,6 +151,16 @@ namespace ReZeroGui {
             BuilderBase(const BuilderBase &) = delete;
             BuilderBase &operator=(const BuilderBase &) = delete;
 
+            /// 显式身份：不写时由 Context 按节点在树中的位置自动生成。
+            auto &&id(this auto &&self, u8StringView identity) noexcept {
+                self.ExplicitId = self.ui.ctx().id(identity);
+                return std::forward<decltype(self)>(self);
+            }
+            auto &&id(this auto &&self, Id identity) noexcept {
+                self.ExplicitId = identity;
+                return std::forward<decltype(self)>(self);
+            }
+
             /// build() 的第一行：已经构建过就返回 false。
             auto beginBuild() noexcept -> bool {
                 if (Built) {
@@ -165,11 +171,13 @@ namespace ReZeroGui {
             }
 
             Ui &ui;
+            Id ExplicitId = InvalidId;
             bool Built = false;
         };
 
         /// 带尺寸选项的 builder：width / height / maxWidth / disabled 都写进 Options。
         struct WidgetBase : BuilderBase {
+            using BuilderBase::id;
             explicit WidgetBase(Ui &ui) noexcept : BuilderBase(ui) {}
 
             auto &&width(this auto &&self, Sizing value) noexcept {
@@ -197,13 +205,9 @@ namespace ReZeroGui {
             return style.fontSize + style.framePadding.y * 2.0f;
         }
 
-        /// 带标签控件的公共骨架：可选标签 + 内容容器。返回内容要挂进去的容器节点，
-        /// 调用方建完控件后 popContainer()。
-        inline auto beginLabeledControl(Ui &ui, u8StringView text, const WidgetOptions &options, Axis axis,
-                                        Align alignY) noexcept -> Node &;
-
-        /// 标签在控件上方还是同一行（Inline 且没有标签时没有意义）。
-        inline auto labeledAxis(const WidgetOptions &options, u8StringView text) noexcept -> Axis;
+        /// 默认为 Grow 的控件（slider / input / combo / progressBar）自报的最小内在宽度。
+        /// 父容器是 Fit 时靠它撑开；没有这个值，独立控件会把自适应窗口压成 0 宽。
+        inline auto controlDefaultWidth(const Style &style) noexcept -> float { return style.fontSize * 8.0f; }
 
         /// 单行文本编辑行为，保持原实现。
         inline auto textInputBehavior(Context &ctx, const Rect &rect, Id id, Span<char8_t> buffer) noexcept -> bool;
@@ -265,6 +269,8 @@ namespace ReZeroGui {
         struct ButtonData {
             Id id = InvalidId;
             Function<void(Ui &)> onClick;
+            /// 悬停期间每帧在帧末调用（用来驱动悬停展开菜单等外部状态）。
+            Function<void(Ui &)> onHover;
             bool disabled = false;
             /// 调用方用 .frame() 指定了外观：不再画主题按钮色。
             bool customFrame = false;
@@ -405,7 +411,6 @@ namespace ReZeroGui {
 
         struct ComboRowData {
             Id id = InvalidId;
-            Id comboId = InvalidId;
             Span<const u8StringView> items;
             int index = 0;
             int *selected = nullptr;
@@ -472,18 +477,17 @@ namespace ReZeroGui {
         auto image(TextureId texture) noexcept -> ImageBuilder;
         auto button(u8StringView label) noexcept -> ButtonBuilder;
         /// 指示器（被动视图）：只画标记，不参与命中；整块可点用 Box::toggle()。
-        /// 标签只用于身份（`##` 之后的 id），不画文字。
-        auto checkboxMark(u8StringView label, bool *value) noexcept -> MarkBuilder;
-        auto radioMark(u8StringView label, int *selected, int optionValue) noexcept -> MarkBuilder;
-        auto switchMark(u8StringView label, bool *value) noexcept -> MarkBuilder;
-        template <typename T> auto slider(u8StringView label) noexcept -> SliderBuilder<T>;
-        auto inputText(u8StringView label) noexcept -> TextInputBuilder;
+        auto checkboxMark(bool *value) noexcept -> MarkBuilder;
+        auto radioMark(int *selected, int optionValue) noexcept -> MarkBuilder;
+        auto switchMark(bool *value) noexcept -> MarkBuilder;
+        template <typename T> auto slider(T *value = nullptr) noexcept -> SliderBuilder<T>;
+        auto inputText() noexcept -> TextInputBuilder;
         auto progressBar() noexcept -> ProgressBarBuilder;
         /// 分隔线没有可配置项，直接建节点，不需要 builder。
         void separator() noexcept;
         void separatorText(u8StringView text) noexcept;
-        auto combo(u8StringView label) noexcept -> ComboBuilder;
-        auto keybind(u8StringView label) noexcept -> KeyBindBuilder;
+        auto combo() noexcept -> ComboBuilder;
+        auto keybind() noexcept -> KeyBindBuilder;
 
         auto row(const LayoutOptions &layout = {}, const FrameOptions &frame = {}) noexcept -> Box;
         auto column(const LayoutOptions &layout = {}, const FrameOptions &frame = {}) noexcept -> Box;
@@ -552,14 +556,34 @@ namespace ReZeroGui {
             self.node->config.alignY = value;
             return std::forward<decltype(self)>(self);
         }
-        /// 把这整块容器变成开关：点区域任意位置翻转 \p value（或把 \p selected 设成 \p option）。
-        auto &&toggle(this auto &&self, u8StringView id, bool *value, ToggleAreaOptions options = {}) noexcept {
-            self.attachToggle(self.ui.ctx().id(labelId(id)), value, nullptr, 0, std::move(options));
+        /// 让这个容器承担当前窗口的拖动（自定义标题栏）：
+        /// 通常配合 WindowScope::titleBar(false) 使用，按住容器并移动鼠标会移动窗口。
+        /// 容器内的点击类控件与拖动会争用同一次按下，自定义标题栏里尽量只放被动内容。
+        auto &&windowDrag(this auto &&self) noexcept {
+            if (self.node != nullptr) {
+                self.node->interact = &detail::interactWindowDrag;
+            }
             return std::forward<decltype(self)>(self);
         }
-        auto &&toggle(this auto &&self, u8StringView id, int *value, int option,
-                      ToggleAreaOptions options = {}) noexcept {
-            self.attachToggle(self.ui.ctx().id(labelId(id)), nullptr, value, option, std::move(options));
+        /// 把这整块容器变成开关：点区域任意位置翻转 \p value（或把 \p selected 设成 \p option）。
+        /// 命中区身份就是容器自己的身份（自动或 .id() 指定的），文本不参与。
+        auto &&toggle(this auto &&self, bool *value, ToggleAreaOptions options = {}) noexcept {
+            self.attachToggle(self.node != nullptr ? self.node->config.id : InvalidId, value, nullptr, 0,
+                              std::move(options));
+            return std::forward<decltype(self)>(self);
+        }
+        auto &&toggle(this auto &&self, int *value, int option, ToggleAreaOptions options = {}) noexcept {
+            self.attachToggle(self.node != nullptr ? self.node->config.id : InvalidId, nullptr, value, option,
+                              std::move(options));
+            return std::forward<decltype(self)>(self);
+        }
+        /// 给容器显式身份；需要在 .toggle() 或后续子节点创建之前调用。
+        auto &&id(this auto &&self, u8StringView identity) noexcept {
+            self.setId(self.ui.ctx().id(identity));
+            return std::forward<decltype(self)>(self);
+        }
+        auto &&id(this auto &&self, Id identity) noexcept {
+            self.setId(identity);
             return std::forward<decltype(self)>(self);
         }
 
@@ -569,12 +593,18 @@ namespace ReZeroGui {
 
       private:
         void attachToggle(Id id, bool *checked, int *selected, int option, ToggleAreaOptions &&options) noexcept;
+        void setId(Id identity) noexcept {
+            if (node != nullptr) {
+                ui.ctx().registerNodeId(*node, identity);
+            }
+        }
         Ui &ui;
         Node *node = nullptr;
         bool closed = false;
     };
 
-    /// 滚动区域：外层是滚动容器，内部是一个撑满宽度的列容器。
+    /// 滚动区域：构造时进入滚动容器，析构时关闭。
+    /// 内部是一个撑满宽度的列容器，内容直接声明在花括号作用域里即可。
     class ScrollArea {
       public:
         ScrollArea(Ui &ui, Id id, const ScrollOptions &options = {}) noexcept;
@@ -582,7 +612,6 @@ namespace ReZeroGui {
         ScrollArea(const ScrollArea &) = delete;
         ScrollArea &operator=(const ScrollArea &) = delete;
 
-        auto begin() noexcept -> bool;
         void close() noexcept;
         auto rect() const noexcept -> Rect { return outer != nullptr ? outer->rect : Rect(); }
         auto id() const noexcept -> Id { return scrollId; }
@@ -592,40 +621,33 @@ namespace ReZeroGui {
         Ui &ui;
         Id scrollId = InvalidId;
         Node *outer = nullptr;
-        Node *inner = nullptr;
         bool opened = false;
     };
 
-    /// 弹窗作用域：构造 + begin() 之后声明内容，析构时关闭。
+    /// 弹窗：只有当前帧可见时才执行 show() 的回调，内容由闭包声明。
     class Popup {
       public:
         Popup(Ui &ui, const PopupOptions &options) noexcept : ui(ui), options(options) {}
-        ~Popup() noexcept { close(); }
         Popup(const Popup &) = delete;
         Popup &operator=(const Popup &) = delete;
 
-        auto begin() noexcept -> bool {
-            if (!opened) {
-                opened = ui.ctx().beginPopup(options);
-                visible = opened;
+        /// 可见时声明内容并返回 true；隐藏时什么都不做。
+        template <class F>
+            requires std::invocable<F &, Ui &>
+        auto show(F &&body) noexcept -> bool {
+            if (!ui.ctx().beginPopup(options)) {
+                return false;
             }
-            return opened;
-        }
-        void close() noexcept {
-            if (opened) {
-                ui.ctx().endPopup();
-                opened = false;
-            }
+            std::invoke(std::forward<F>(body), ui);
+            ui.ctx().endPopup();
+            return true;
         }
         auto rect() const noexcept -> Rect { return ui.ctx().popupRect(options.id); }
         auto id() const noexcept -> Id { return options.id; }
-        auto dismissed() const noexcept -> bool { return !visible; }
 
       private:
         Ui &ui;
         PopupOptions options;
-        bool opened = false;
-        bool visible = false;
     };
 
     //===----------------------------------------------------------------------===//
@@ -678,6 +700,9 @@ namespace ReZeroGui {
                 return;
             }
             Node &node = ui.ctx().textNode(Text, Pixel_, Font, Options);
+            if (ExplicitId != InvalidId) {
+                ui.ctx().registerNodeId(node, ExplicitId);
+            }
             rect_ = node.rect;
         }
 
@@ -736,6 +761,9 @@ namespace ReZeroGui {
                 return;
             }
             Node &node = ui.ctx().imageNode(Texture, Options);
+            if (ExplicitId != InvalidId) {
+                ui.ctx().registerNodeId(node, ExplicitId);
+            }
             rect_ = node.rect;
         }
 
@@ -750,8 +778,7 @@ namespace ReZeroGui {
 
     class ButtonBuilder : public detail::WidgetBase {
       public:
-        ButtonBuilder(Ui &ui, u8StringView label) noexcept
-            : WidgetBase(ui), Id(ui.ctx().id(labelId(label))), Text(labelText(label)) {}
+        ButtonBuilder(Ui &ui, u8StringView label) noexcept : WidgetBase(ui), Text(label) {}
         ~ButtonBuilder() noexcept { build(); }
         ButtonBuilder(const ButtonBuilder &) = delete;
         ButtonBuilder &operator=(const ButtonBuilder &) = delete;
@@ -793,13 +820,13 @@ namespace ReZeroGui {
             self.Callback = Function<void(Ui &)>(std::forward<F>(callback));
             return std::forward<decltype(self)>(self);
         }
-
-        auto state() const noexcept -> InteractionSnapshot { return ui.ctx().lastInteraction(Id); }
-        auto clicked() const noexcept -> bool { return state().clicked; }
-        auto hovered() const noexcept -> bool { return state().hovered; }
-        auto pressed() const noexcept -> bool { return state().held; }
-        auto id() const noexcept -> Id { return Id; }
-        auto rect() const noexcept -> Rect { return rect_; }
+        /// 悬停期间每帧调用（帧末）；离开后就不再调用，调用方可按需在声明期清空自己的状态。
+        template <class F>
+            requires std::invocable<F &, Ui &>
+        auto &&onHover(this auto &&self, F &&callback) noexcept {
+            self.HoverCallback = Function<void(Ui &)>(std::forward<F>(callback));
+            return std::forward<decltype(self)>(self);
+        }
 
         void build() noexcept {
             if (!beginBuild()) {
@@ -811,7 +838,7 @@ namespace ReZeroGui {
                            : Padding{style.framePadding.x, style.framePadding.x, style.framePadding.y,
                                      style.framePadding.y};
             NodeConfig config;
-            config.id = Id;
+            config.id = ExplicitId;
             config.axis = Axis::Column;
             config.width = Options.width;
             config.height = Options.height.mode == Sizing::Mode::Fit
@@ -821,14 +848,16 @@ namespace ReZeroGui {
             config.padding = padding;
             auto *data = detail::arenaNew<detail::ButtonData>(ui.ctx().arena());
             if (data != nullptr) {
-                data->id = Id;
                 data->disabled = Options.disabled;
                 data->customFrame = HasFrame;
                 data->frame = Frame;
                 data->onClick = std::move(Callback);
+                data->onHover = std::move(HoverCallback);
             }
             Node &node = ui.ctx().newNode(config, &detail::paintButton, &detail::interactButton, data);
-            rect_ = node.rect;
+            if (data != nullptr) {
+                data->id = node.config.id;
+            }
             ui.ctx().pushContainer(node);
             if (!Text.empty()) {
                 const Pixel color = HasTextColor ? TextPixel : detail::textColor(ui.ctx(), Options.disabled);
@@ -842,7 +871,6 @@ namespace ReZeroGui {
         }
 
       private:
-        Id Id;
         u8StringView Text;
         FrameOptions Frame{};
         bool HasFrame = false;
@@ -855,7 +883,7 @@ namespace ReZeroGui {
         float TextLetterSpacing = 0.0f;
         Align TextAlign = Align::Start;
         Function<void(Ui &)> Callback;
-        Rect rect_;
+        Function<void(Ui &)> HoverCallback;
     };
 
     //===----------------------------------------------------------------------===//
@@ -863,13 +891,13 @@ namespace ReZeroGui {
     //===----------------------------------------------------------------------===//
 
     /// 指示器（复选框 / 单选 / 开关）：只画标记，不参与命中（命中交给 Box::toggle）。
-    /// 标签只用来做身份（`##` 之后的 id），不画文字。
+    /// 文字/图标由调用方用容器与 ui.text() 组合；标记的身份默认来自结构位置，需要时用 .id()。
     class MarkBuilder : public detail::BuilderBase {
       public:
-        MarkBuilder(Ui &ui, detail::MarkKind kind, u8StringView label, bool *value) noexcept
-            : BuilderBase(ui), Kind(kind), Id(ui.ctx().id(labelId(label))), Checked(value) {}
-        MarkBuilder(Ui &ui, detail::MarkKind kind, u8StringView label, int *selected, int option) noexcept
-            : BuilderBase(ui), Kind(kind), Id(ui.ctx().id(labelId(label))), Selected(selected), Option(option) {}
+        MarkBuilder(Ui &ui, detail::MarkKind kind, bool *value) noexcept
+            : BuilderBase(ui), Kind(kind), Checked(value) {}
+        MarkBuilder(Ui &ui, detail::MarkKind kind, int *selected, int option) noexcept
+            : BuilderBase(ui), Kind(kind), Selected(selected), Option(option) {}
         ~MarkBuilder() noexcept { build(); }
         MarkBuilder(const MarkBuilder &) = delete;
         MarkBuilder &operator=(const MarkBuilder &) = delete;
@@ -890,7 +918,7 @@ namespace ReZeroGui {
             self.Accent = value;
             return std::forward<decltype(self)>(self);
         }
-        /// 复选框方块底色，默认主题 FrameBackground。
+        /// 复选框方块 / 开关关闭状态下轨道的底色，默认主题 FrameBackground。
         auto &&background(this auto &&self, Pixel value) noexcept {
             self.Background = value;
             return std::forward<decltype(self)>(self);
@@ -904,7 +932,6 @@ namespace ReZeroGui {
 
       private:
         detail::MarkKind Kind;
-        Id Id = InvalidId;
         bool *Checked = nullptr;
         int *Selected = nullptr;
         int Option = 0;
@@ -922,8 +949,7 @@ namespace ReZeroGui {
 
     template <typename T> class SliderBuilder : public detail::WidgetBase {
       public:
-        SliderBuilder(Ui &ui, u8StringView label) noexcept
-            : WidgetBase(ui), Id(ui.ctx().id(labelId(label))), Text(labelText(label)) {
+        SliderBuilder(Ui &ui, T *value = nullptr) noexcept : WidgetBase(ui), Value(value) {
             Options.width = Sizing::grow();
         }
         ~SliderBuilder() noexcept { build(); }
@@ -952,32 +978,17 @@ namespace ReZeroGui {
             Placement = value;
             return *this;
         }
-        SliderBuilder &valueOnLabel(bool enabled = true) noexcept {
-            Placement = enabled ? ValuePlacement::InsideTrack : ValuePlacement::Hidden;
-            return *this;
-        }
-        SliderBuilder &labelSide(LabelOptions::Side value) noexcept {
-            Options.label.side = value;
-            return *this;
-        }
-        SliderBuilder &labelWidth(Sizing value) noexcept {
-            Options.label.width = value;
-            return *this;
-        }
+
         template <class F>
             requires std::invocable<F &, Ui &>
         SliderBuilder &onChange(F &&callback) noexcept {
             Callback = Function<void(Ui &)>(std::forward<F>(callback));
             return *this;
         }
-        auto changed() const noexcept -> bool { return ui.ctx().lastInteraction(Id).held; }
-        auto id() const noexcept -> Id { return Id; }
 
         void build() noexcept;
 
       private:
-        Id Id;
-        u8StringView Text;
         T *Value = nullptr;
         T Minimum = T{};
         T Maximum = T{};
@@ -993,10 +1004,7 @@ namespace ReZeroGui {
 
     class TextInputBuilder : public detail::WidgetBase {
       public:
-        TextInputBuilder(Ui &ui, u8StringView label) noexcept
-            : WidgetBase(ui), Id(ui.ctx().id(labelId(label))), Text(labelText(label)) {
-            Options.width = Sizing::grow();
-        }
+        explicit TextInputBuilder(Ui &ui) noexcept : WidgetBase(ui) { Options.width = Sizing::grow(); }
         ~TextInputBuilder() noexcept { build(); }
         TextInputBuilder(const TextInputBuilder &) = delete;
         TextInputBuilder &operator=(const TextInputBuilder &) = delete;
@@ -1013,17 +1021,12 @@ namespace ReZeroGui {
             Hint = value;
             return *this;
         }
-        TextInputBuilder &labelSide(LabelOptions::Side value) noexcept {
-            Options.label.side = value;
-            return *this;
-        }
         template <class F>
             requires std::invocable<F &, Ui &>
         TextInputBuilder &onCommit(F &&callback) noexcept {
             Callback = Function<void(Ui &)>(std::forward<F>(callback));
             return *this;
         }
-        auto id() const noexcept -> Id { return Id; }
         auto text() const noexcept -> u8StringView {
             return u8StringView(Buffer.data(), textLength(Buffer));
         }
@@ -1031,8 +1034,6 @@ namespace ReZeroGui {
         void build() noexcept;
 
       private:
-        Id Id;
-        u8StringView Text;
         Span<char8_t> Buffer;
         u8StringView Hint;
         Function<void(Ui &)> Callback;
@@ -1071,10 +1072,7 @@ namespace ReZeroGui {
 
     class ComboBuilder : public detail::WidgetBase {
       public:
-        ComboBuilder(Ui &ui, u8StringView label) noexcept
-            : WidgetBase(ui), Id(ui.ctx().id(labelId(label))), Text(labelText(label)) {
-            Options.width = Sizing::grow();
-        }
+        explicit ComboBuilder(Ui &ui) noexcept : WidgetBase(ui) { Options.width = Sizing::grow(); }
         ~ComboBuilder() noexcept { build(); }
         ComboBuilder(const ComboBuilder &) = delete;
         ComboBuilder &operator=(const ComboBuilder &) = delete;
@@ -1105,23 +1103,11 @@ namespace ReZeroGui {
             Value = value;
             return *this;
         }
-        ComboBuilder &labelSide(LabelOptions::Side value) noexcept {
-            Options.label.side = value;
-            return *this;
-        }
-        auto open() const noexcept -> bool {
-            return ui.ctx().persistentState().openPopup == popupId();
-        }
         auto selectedIndex() const noexcept -> int { return Bound; }
-        auto changed() const noexcept -> bool { return ui.ctx().lastInteraction(Id).clicked; }
-        auto id() const noexcept -> Id { return Id; }
-        auto popupId() const noexcept -> Id { return hashCombine(Id, ::ReZeroGui::Id(0x5C8033u)); }
 
         void build() noexcept;
 
       private:
-        Id Id;
-        u8StringView Text;
         Span<const u8StringView> Items;
         int *Value = nullptr;
         int Bound = 0;
@@ -1133,11 +1119,7 @@ namespace ReZeroGui {
 
     class KeyBindBuilder : public detail::WidgetBase {
       public:
-        KeyBindBuilder(Ui &ui, u8StringView label) noexcept
-            : WidgetBase(ui), Id(ui.ctx().id(labelId(label))), Text(labelText(label)) {
-            Options.width = Sizing::fit();
-            Options.label.side = LabelOptions::Side::Inline;
-        }
+        explicit KeyBindBuilder(Ui &ui) noexcept : WidgetBase(ui) { Options.width = Sizing::fit(); }
         ~KeyBindBuilder() noexcept { build(); }
         KeyBindBuilder(const KeyBindBuilder &) = delete;
         KeyBindBuilder &operator=(const KeyBindBuilder &) = delete;
@@ -1156,18 +1138,9 @@ namespace ReZeroGui {
             IconSize = value;
             return *this;
         }
-        auto clicked() const noexcept -> bool { return ui.ctx().lastInteraction(Id).clicked; }
-        auto listening() const noexcept -> bool {
-            return ui.ctx().persistentState().keyBind.listening == Id;
-        }
-        auto id() const noexcept -> Id { return Id; }
-        auto popupId() const noexcept -> Id { return hashCombine(Id, ::ReZeroGui::Id(0x5C8034u)); }
-
         void build() noexcept;
 
       private:
-        Id Id;
-        u8StringView Text;
         Input::KeyCode *Key = nullptr;
         float IconSize = 0.0f;
         Function<void(Ui &)> Callback;
@@ -1180,9 +1153,18 @@ namespace ReZeroGui {
     class WindowScope {
       public:
         WindowScope(Context &ctx, u8StringView title) noexcept : Ctx(ctx) { Params.title = title; }
-        ~WindowScope() noexcept { close(); }
         WindowScope(const WindowScope &) = delete;
         WindowScope &operator=(const WindowScope &) = delete;
+
+        /// 显式窗口身份；不写时按窗口声明顺序自动生成。标题只用来显示。
+        WindowScope &id(u8StringView identity) noexcept {
+            Params.id = Ctx.id(identity);
+            return *this;
+        }
+        WindowScope &id(Id identity) noexcept {
+            Params.id = identity;
+            return *this;
+        }
 
         WindowScope &position(float x, float y) noexcept {
             Params.position = Vector2(x, y);
@@ -1221,55 +1203,34 @@ namespace ReZeroGui {
             Params.drawBackground = enabled;
             return *this;
         }
-        WindowScope &collapsed(bool value) noexcept {
-            Params.hasCollapsed = true;
-            Params.collapsed = value;
-            return *this;
-        }
-        WindowScope &open(const bool *openState) noexcept {
-            Params.openState = openState;
-            return *this;
-        }
         /// 固定在给定位置（不随用户拖动改变）。
         WindowScope &pin() noexcept {
             Params.positionMode = PositionMode::Always;
             return *this;
         }
 
-        auto begin() noexcept -> bool {
-            if (!Opened) {
-                Opened = true;
-                Visible = Ctx.beginWindow(Params);
-            }
-            return Visible;
-        }
-        void close() noexcept {
-            if (Visible) {
-                Ctx.endWindow();
-                Visible = false;
-            }
-        }
+        auto id() const noexcept -> Id { return WindowId != InvalidId ? WindowId : Params.id; }
         auto rect() const noexcept -> Rect {
-            const WindowDescription *window = Ctx.findWindow(Ctx.id(labelId(Params.title)));
+            const WindowDescription *window = Ctx.findWindow(id());
             return window != nullptr ? window->rect : Rect();
         }
 
         template <class F>
             requires std::invocable<F &, Ui &>
         void show(F &&closure) {
-            if (begin()) {
-                Ui ui(Ctx);
-                std::invoke(std::forward<F>(closure), ui);
-                // 闭包结束就关窗口：连续声明多个窗口时不需要再套 {} 作用域。
-                close();
+            if (!Ctx.beginWindow(Params)) {
+                return;
             }
+            WindowId = Ctx.currentWindowId();
+            Ui ui(Ctx);
+            std::invoke(std::forward<F>(closure), ui);
+            Ctx.endWindow();
         }
 
       private:
         Context &Ctx;
         WindowParams Params;
-        bool Opened = false;
-        bool Visible = false;
+        Id WindowId = InvalidId;
     };
 
     //===----------------------------------------------------------------------===//
@@ -1408,10 +1369,42 @@ namespace ReZeroGui {
             }
             const InteractionResult result = ctx.clickBehavior(node.rect, data->id, !data->disabled);
             data->state = {result.hovered, result.held, result.clicked};
-            ctx.persistentState().interactions.set(data->id, data->state, ctx.frame());
+            if (result.hovered && data->onHover) {
+                Ui ui(ctx);
+                data->onHover(ui);
+            }
             if (result.clicked && data->onClick) {
                 Ui ui(ctx);
                 data->onClick(ui);
+            }
+        }
+
+        inline void interactWindowDrag(Context &ctx, Node &node) noexcept {
+            WindowDescription *window = ctx.findWindow(ctx.currentWindowId());
+            if (window == nullptr || !window->movable) {
+                return;
+            }
+            // 和原生标题栏共用窗口的拖动状态：按下帧记录抓取点，之后按位移移动。
+            const Id moveId = hashCombine(window->id, Id(0x9E3779B9u));
+            const InteractionResult area = ctx.clickBehavior(node.rect, moveId, true);
+            const Vector2 mouse = ctx.io().currentMousePosition();
+            const InteractionState &interaction = ctx.persistentState().interaction;
+            if (interaction.active != moveId) {
+                window->dragging = false;
+            }
+            if (area.hovered && ctx.io().isMouseClicked(Input::MouseButton::Left)) {
+                window->dragOffset = mouse - window->rect.position();
+                window->dragging = true;
+            }
+            if (window->dragging && interaction.active == moveId) {
+                if (ctx.io().isMouseDown(Input::MouseButton::Left)) {
+                    window->rect.x = clampFloat(mouse.x - window->dragOffset.x, 32.0f - window->rect.width,
+                                                maximum(0.0f, ctx.displaySize().x - 32.0f));
+                    window->rect.y = clampFloat(mouse.y - window->dragOffset.y, 0.0f,
+                                                maximum(0.0f, ctx.displaySize().y - 32.0f));
+                } else {
+                    window->dragging = false;
+                }
             }
         }
 
@@ -1455,7 +1448,8 @@ namespace ReZeroGui {
                 const float target = (data->checked != nullptr && *data->checked) ? 1.0f : 0.0f;
                 const float slide = animate(ctx, data->animationId, target, 0.08f);
                 const float radius = rect.height * 0.5f;
-                const Pixel off = style.pixel(PixelIndex::FrameBackground);
+                const Pixel off = data->background.a > 0.0f ? data->background
+                                                            : style.pixel(PixelIndex::FrameBackground);
                 const Pixel on = data->accent.a > 0.0f ? data->accent : style.pixel(PixelIndex::Button);
                 list.addRectFilled(rect.position(), rect.maxPoint(), off.lerp(on, slide), radius, DrawCorner::All);
                 const float knobRadius = maximum(1.0f, radius - 2.0f);
@@ -1476,7 +1470,6 @@ namespace ReZeroGui {
             }
             const InteractionResult result = ctx.clickBehavior(node.rect, data.id, true);
             data.state = {result.hovered, result.held, result.clicked};
-            ctx.persistentState().interactions.set(data.id, data.state, ctx.frame());
             if (!result.clicked) {
                 return;
             }
@@ -1546,7 +1539,6 @@ namespace ReZeroGui {
             data->state.hovered = drag.hovered;
             data->state.held = drag.changed;
             data->state.clicked = drag.changed;
-            ctx.persistentState().interactions.set(data->id, data->state, ctx.frame());
             if (drag.changed) {
                 storeSliderValue(*data, clampFloat(drag.value, data->minimum, data->maximum));
                 if (data->onChange) {
@@ -1654,8 +1646,6 @@ namespace ReZeroGui {
             }
             const InteractionResult result = ctx.clickBehavior(node.rect, data->id, true);
             data->state = {result.hovered, result.held, result.clicked};
-            // clicked 留给"选中项变化"（见 interactComboRow）；触发区本身用 open() 查询。
-            ctx.persistentState().interactions.set(data->id, {result.hovered, result.held, false}, ctx.frame());
             if (result.clicked) {
                 Id &owner = ctx.persistentState().openPopup;
                 owner = owner == data->popupId ? InvalidId : data->popupId;
@@ -1692,8 +1682,6 @@ namespace ReZeroGui {
             data->state = {result.hovered, result.held, result.clicked};
             if (result.clicked && data->selected != nullptr) {
                 *data->selected = data->index;
-                // 选中项变了：把这次变化记到 combo 的 id 上，ComboBuilder::changed() 才名副其实。
-                ctx.persistentState().interactions.set(data->comboId, {false, false, true}, ctx.frame());
                 ctx.persistentState().openPopup = InvalidId;
                 ctx.dismissPopup();
             }
@@ -1757,7 +1745,6 @@ namespace ReZeroGui {
             }
             const InteractionResult result = ctx.clickBehavior(node.rect, data->id, true);
             data->state = {result.hovered, result.held, result.clicked};
-            ctx.persistentState().interactions.set(data->id, data->state, ctx.frame());
             if (result.clicked) {
                 state.keyBind.listening = data->id;
                 state.keyBind.frame = ctx.frame();
@@ -1772,36 +1759,6 @@ namespace ReZeroGui {
     // 控件构建
     //===----------------------------------------------------------------------===//
 
-    namespace detail {
-
-        inline auto labeledAxis(const WidgetOptions &options, u8StringView text) noexcept -> Axis {
-            return options.label.side == LabelOptions::Side::Inline && !text.empty() ? Axis::Row : Axis::Column;
-        }
-
-        inline auto beginLabeledControl(Ui &ui, u8StringView text, const WidgetOptions &options, Axis axis,
-                                        Align alignY) noexcept -> Node & {
-            const Style &style = ui.ctx().style();
-            NodeConfig config;
-            config.axis = axis;
-            config.width = options.width;
-            config.maxWidth = options.maxWidth;
-            config.height = Sizing::fit();
-            config.gap = axis == Axis::Row ? style.itemInnerSpacing.x : style.itemInnerSpacing.y;
-            config.alignY = alignY;
-            Node &root = ui.ctx().newNode(config, nullptr, nullptr, nullptr);
-            ui.ctx().pushContainer(root);
-            if (!text.empty()) {
-                Sizing labelWidth = options.label.width;
-                if (axis == Axis::Row && labelWidth.mode == Sizing::Mode::Fit) {
-                    labelWidth = Sizing::fixed(ui.ctx().calculateTextSize(text).x);
-                }
-                ui.ctx().textNode(text, textColor(ui.ctx(), options.disabled), ui.ctx().font(), labelWidth);
-            }
-            return root;
-        }
-
-    } // namespace detail
-
     inline void MarkBuilder::build() noexcept {
         if (!beginBuild()) {
             return;
@@ -1810,14 +1767,12 @@ namespace ReZeroGui {
         float height = TrackHeight > 0.0f ? TrackHeight : (Side > 0.0f ? Side : fontSize);
         float width = TrackWidth > 0.0f ? TrackWidth : (Kind == detail::MarkKind::Switch ? height * 1.8f : height);
         NodeConfig config;
+        config.id = ExplicitId;
         config.width = Sizing::fixed(width);
         config.height = Sizing::fixed(height);
         auto *data = detail::arenaNew<detail::MarkData>(ui.ctx().arena());
         if (data != nullptr) {
             data->kind = Kind;
-            // 指示器没有交互，但它仍需要一个身份：滑动动画就是按这个 id 存的。
-            // 同一个状态被两处显示时，调用方用 ## 区分（和任何别的控件一样）。
-            data->animationId = Id;
             data->checked = Checked;
             data->selected = Selected;
             data->option = Option;
@@ -1825,7 +1780,11 @@ namespace ReZeroGui {
             data->accent = Accent;
             data->background = Background;
         }
-        ui.ctx().newNode(config, &detail::paintToggleMark, nullptr, data);
+        Node &node = ui.ctx().newNode(config, &detail::paintToggleMark, nullptr, data);
+        if (data != nullptr) {
+            // 指示器的滑动动画按节点身份存；默认就是结构位置。
+            data->animationId = node.config.id;
+        }
     }
 
     template <typename T> void SliderBuilder<T>::build() noexcept {
@@ -1837,7 +1796,6 @@ namespace ReZeroGui {
         if (data == nullptr) {
             return;
         }
-        data->id = Id;
         data->value = Value;
         data->isInteger = std::is_same_v<T, int>;
         data->minimum = static_cast<float>(Minimum);
@@ -1848,14 +1806,16 @@ namespace ReZeroGui {
         data->placement = Placement;
         data->onChange = std::move(Callback);
 
-        detail::beginLabeledControl(ui, Text, Options, detail::labeledAxis(Options, Text), Align::Center);
-
-        NodeConfig trackConfig;
-        trackConfig.id = Id;
-        trackConfig.width = Sizing::grow();
-        trackConfig.height = Sizing::fixed(detail::controlHeight(style));
-        ui.ctx().newNode(trackConfig, &detail::paintSliderTrack, &detail::interactSliderTrack, data);
-        ui.ctx().popContainer();
+        NodeConfig config;
+        config.id = ExplicitId;
+        config.width = Options.width;
+        config.height = Options.height.mode == Sizing::Mode::Fit
+                            ? Sizing::fixed(detail::controlHeight(style))
+                            : Options.height;
+        config.maxWidth = Options.maxWidth;
+        Node &node = ui.ctx().newNode(config, &detail::paintSliderTrack, &detail::interactSliderTrack, data);
+        data->id = node.config.id;
+        node.intrinsicWidth = detail::controlDefaultWidth(style);
     }
 
     inline void TextInputBuilder::build() noexcept {
@@ -1867,19 +1827,26 @@ namespace ReZeroGui {
         if (data == nullptr) {
             return;
         }
-        data->id = Id;
         data->buffer = Buffer;
         data->hint = Hint;
         data->disabled = Options.disabled;
         data->onCommit = std::move(Callback);
 
-        detail::beginLabeledControl(ui, Text, Options, detail::labeledAxis(Options, Text), Align::Center);
-        NodeConfig boxConfig;
-        boxConfig.id = Id;
-        boxConfig.width = Sizing::grow();
-        boxConfig.height = Sizing::fixed(detail::controlHeight(style));
-        ui.ctx().newNode(boxConfig, &detail::paintInput, &detail::interactInput, data);
-        ui.ctx().popContainer();
+        NodeConfig config;
+        config.id = ExplicitId;
+        config.width = Options.width;
+        config.height = Options.height.mode == Sizing::Mode::Fit
+                            ? Sizing::fixed(detail::controlHeight(style))
+                            : Options.height;
+        config.maxWidth = Options.maxWidth;
+        Node &node = ui.ctx().newNode(config, &detail::paintInput, &detail::interactInput, data);
+        data->id = node.config.id;
+        const bool hasText = textLength(Buffer) > 0;
+        const u8StringView shown = hasText ? u8StringView(reinterpret_cast<const char8_t *>(Buffer.data()),
+                                                          textLength(Buffer))
+                                           : Hint;
+        node.intrinsicWidth = maximum(detail::controlDefaultWidth(style),
+                                      ui.ctx().calculateTextSize(shown).x + style.framePadding.x * 2.0f);
     }
 
     inline void ProgressBarBuilder::build() noexcept {
@@ -1894,9 +1861,12 @@ namespace ReZeroGui {
         data->fraction = Fraction;
         data->overlay = Overlay;
         NodeConfig config;
+        config.id = ExplicitId;
         config.width = Options.width;
         config.height = Sizing::fixed(style.fontSize + style.framePadding.y * 2.0f);
-        ui.ctx().newNode(config, &detail::paintProgress, nullptr, data);
+        Node &node = ui.ctx().newNode(config, &detail::paintProgress, nullptr, data);
+        node.intrinsicWidth = maximum(detail::controlDefaultWidth(style),
+                                      ui.ctx().calculateTextSize(Overlay).x + style.framePadding.x * 2.0f);
     }
 
     inline void Ui::separator() noexcept {
@@ -1930,8 +1900,6 @@ namespace ReZeroGui {
         if (data == nullptr) {
             return;
         }
-        data->id = Id;
-        data->popupId = popupId();
         data->items = Items;
         data->selected = Value;
         data->disabled = Options.disabled;
@@ -1941,32 +1909,43 @@ namespace ReZeroGui {
                                                 static_cast<float>(Items.size() - 1)));
         }
 
-        detail::beginLabeledControl(ui, Text, Options, detail::labeledAxis(Options, Text), Align::Start);
-
         NodeConfig triggerConfig;
-        triggerConfig.id = Id;
-        triggerConfig.width = Sizing::grow();
-        triggerConfig.height = Sizing::fixed(detail::controlHeight(style));
+        triggerConfig.id = ExplicitId;
+        triggerConfig.width = Options.width;
+        triggerConfig.height = Options.height.mode == Sizing::Mode::Fit
+                                   ? Sizing::fixed(detail::controlHeight(style))
+                                   : Options.height;
+        triggerConfig.maxWidth = Options.maxWidth;
         Node &trigger = ui.ctx().newNode(triggerConfig, &detail::paintComboTrigger, &detail::interactComboTrigger, data);
-        (void)trigger;
+        const Id id = trigger.config.id;
+        const Id popupId = hashCombine(id, Id(0x5C8033u));
+        data->id = id;
+        data->popupId = popupId;
+        const u8StringView current =
+            !Items.empty() && Value != nullptr
+                ? Items[static_cast<std::size_t>(clampFloat(static_cast<float>(*Value), 0.0f,
+                                                             static_cast<float>(Items.size() - 1)))]
+                : u8StringView();
+        trigger.intrinsicWidth = maximum(detail::controlDefaultWidth(style),
+                                         ui.ctx().calculateTextSize(current).x + style.framePadding.x * 2.0f +
+                                             style.fontSize * 0.5f);
 
-        if (ui.ctx().persistentState().openPopup == popupId() && !Items.empty()) {
-            Popup popup(ui, {.id = popupId(),
-                             .trigger = Id,
+        if (ui.ctx().persistentState().openPopup == popupId && !Items.empty()) {
+            Popup popup(ui, {.id = popupId,
+                             .trigger = id,
                              .anchor = Anchor::BottomLeft,
                              .offset = {0.0f, 2.0f},
                              .matchTriggerWidth = true,
                              .maxHeight = 240.0f,
                              .padding = Padding::all(2.0f),
                              .gap = 0.0f});
-            if (popup.begin()) {
+            popup.show([&](Ui &popupUi) {
                 for (std::size_t index = 0; index < Items.size(); ++index) {
-                    auto *rowData = detail::arenaNew<detail::ComboRowData>(ui.ctx().arena());
+                    auto *rowData = detail::arenaNew<detail::ComboRowData>(popupUi.ctx().arena());
                     if (rowData == nullptr) {
                         continue;
                     }
-                    rowData->id = hashCombine(popupId(), static_cast<::ReZeroGui::Id>(index));
-                    rowData->comboId = Id;
+                    rowData->id = hashCombine(popupId, static_cast<::ReZeroGui::Id>(index));
                     rowData->items = Items;
                     rowData->index = static_cast<int>(index);
                     rowData->selected = Value;
@@ -1975,13 +1954,10 @@ namespace ReZeroGui {
                     rowConfig.width = Sizing::grow();
                     rowConfig.height = Sizing::fixed(detail::controlHeight(style));
                     rowConfig.padding = {style.framePadding.x, style.framePadding.x, 0.0f, 0.0f};
-                    ui.ctx().newNode(rowConfig, &detail::paintComboRow, &detail::interactComboRow, rowData);
+                    popupUi.ctx().newNode(rowConfig, &detail::paintComboRow, &detail::interactComboRow, rowData);
                 }
-                popup.close();
-            }
+            });
         }
-
-        ui.ctx().popContainer();
     }
 
     inline void KeyBindBuilder::build() noexcept {
@@ -1993,36 +1969,41 @@ namespace ReZeroGui {
         if (data == nullptr) {
             return;
         }
-        data->id = Id;
-        data->popupId = popupId();
         data->key = Key;
         data->disabled = Options.disabled;
         data->onPress = std::move(Callback);
 
-        detail::beginLabeledControl(ui, Text, Options, detail::labeledAxis(Options, Text), Align::Center);
         const u8StringView name = Input::keyCodeName(Key != nullptr ? *Key : Input::KeyCode::None);
-        const float triggerWidth = maximum(IconSize > 0.0f ? IconSize : style.fontSize * 1.6f,
+        const float defaultWidth = maximum(IconSize > 0.0f ? IconSize : style.fontSize * 1.6f,
                                            ui.ctx().calculateTextSize(name).x + style.framePadding.x * 2.0f);
         NodeConfig triggerConfig;
-        triggerConfig.id = Id;
-        triggerConfig.width = Sizing::fixed(triggerWidth);
-        triggerConfig.height = Sizing::fixed(detail::controlHeight(style));
+        triggerConfig.id = ExplicitId;
+        triggerConfig.width =
+            Options.width.mode == Sizing::Mode::Fit ? Sizing::fixed(defaultWidth) : Options.width;
+        triggerConfig.height = Options.height.mode == Sizing::Mode::Fit
+                                   ? Sizing::fixed(detail::controlHeight(style))
+                                   : Options.height;
+        triggerConfig.maxWidth = Options.maxWidth;
         triggerConfig.padding = {style.framePadding.x, style.framePadding.x, 0.0f, 0.0f};
-        ui.ctx().newNode(triggerConfig, &detail::paintKeyBindTrigger, &detail::interactKeyBindTrigger, data);
+        Node &trigger =
+            ui.ctx().newNode(triggerConfig, &detail::paintKeyBindTrigger, &detail::interactKeyBindTrigger, data);
+        const Id id = trigger.config.id;
+        const Id popupId = hashCombine(id, Id(0x5C8034u));
+        data->id = id;
+        data->popupId = popupId;
+        trigger.intrinsicWidth = defaultWidth;
 
-        if (ui.ctx().persistentState().openPopup == popupId()) {
-            Popup popup(ui, {.id = popupId(),
-                             .trigger = Id,
+        if (ui.ctx().persistentState().openPopup == popupId) {
+            Popup popup(ui, {.id = popupId,
+                             .trigger = id,
                              .anchor = Anchor::BottomLeft,
                              .offset = {0.0f, 2.0f},
                              .padding = Padding::all(style.framePadding.x)});
-            if (popup.begin()) {
-                ui.ctx().textNode(u8"press a key", style.pixel(PixelIndex::Text), ui.ctx().font(), Sizing::fit());
-                popup.close();
-            }
+            popup.show([&](Ui &popupUi) {
+                popupUi.ctx().textNode(u8"press a key", style.pixel(PixelIndex::Text), popupUi.ctx().font(),
+                                       Sizing::fit());
+            });
         }
-
-        ui.ctx().popContainer();
     }
 
     //===----------------------------------------------------------------------===//
@@ -2037,24 +2018,22 @@ namespace ReZeroGui {
     }
     inline auto Ui::button(u8StringView label) noexcept -> ButtonBuilder { return ButtonBuilder(*this, label); }
     inline auto Ui::image(TextureId texture) noexcept -> ImageBuilder { return ImageBuilder(*this, texture); }
-    inline auto Ui::checkboxMark(u8StringView label, bool *value) noexcept -> MarkBuilder {
-        return MarkBuilder(*this, detail::MarkKind::Checkbox, label, value);
+    inline auto Ui::checkboxMark(bool *value) noexcept -> MarkBuilder {
+        return MarkBuilder(*this, detail::MarkKind::Checkbox, value);
     }
-    inline auto Ui::radioMark(u8StringView label, int *selected, int optionValue) noexcept -> MarkBuilder {
-        return MarkBuilder(*this, detail::MarkKind::Radio, label, selected, optionValue);
+    inline auto Ui::radioMark(int *selected, int optionValue) noexcept -> MarkBuilder {
+        return MarkBuilder(*this, detail::MarkKind::Radio, selected, optionValue);
     }
-    inline auto Ui::switchMark(u8StringView label, bool *value) noexcept -> MarkBuilder {
-        return MarkBuilder(*this, detail::MarkKind::Switch, label, value);
+    inline auto Ui::switchMark(bool *value) noexcept -> MarkBuilder {
+        return MarkBuilder(*this, detail::MarkKind::Switch, value);
     }
-    template <typename T> auto Ui::slider(u8StringView label) noexcept -> SliderBuilder<T> {
-        return SliderBuilder<T>(*this, label);
+    template <typename T> auto Ui::slider(T *value) noexcept -> SliderBuilder<T> {
+        return SliderBuilder<T>(*this, value);
     }
-    inline auto Ui::inputText(u8StringView label) noexcept -> TextInputBuilder {
-        return TextInputBuilder(*this, label);
-    }
+    inline auto Ui::inputText() noexcept -> TextInputBuilder { return TextInputBuilder(*this); }
     inline auto Ui::progressBar() noexcept -> ProgressBarBuilder { return ProgressBarBuilder(*this); }
-    inline auto Ui::combo(u8StringView label) noexcept -> ComboBuilder { return ComboBuilder(*this, label); }
-    inline auto Ui::keybind(u8StringView label) noexcept -> KeyBindBuilder { return KeyBindBuilder(*this, label); }
+    inline auto Ui::combo() noexcept -> ComboBuilder { return ComboBuilder(*this); }
+    inline auto Ui::keybind() noexcept -> KeyBindBuilder { return KeyBindBuilder(*this); }
 
     inline Box::Box(Ui &ui, Axis axis, const LayoutOptions &layout, const FrameOptions &frame) noexcept : ui(ui) {
         NodeConfig config;
@@ -2135,7 +2114,7 @@ namespace ReZeroGui {
         }
     }
 
-    inline ScrollArea::ScrollArea(Ui &ui, Id id, const ScrollOptions &options) noexcept : ui(ui), scrollId(id) {
+    inline ScrollArea::ScrollArea(Ui &ui, Id id, const ScrollOptions &options) noexcept : ui(ui) {
         NodeConfig config;
         config.id = id;
         config.width = options.width;
@@ -2144,25 +2123,20 @@ namespace ReZeroGui {
         Node &node = ui.ctx().newNode(config, nullptr, nullptr, nullptr);
         node.scroll = true;
         node.scrollbar = options.scrollbar;
+        // id 传 InvalidId 时沿用节点自动生成的身份，滚动状态也按这个 id 保存。
+        scrollId = node.config.id;
         node.scrollId = scrollId;
         outer = &node;
-    }
 
-    inline auto ScrollArea::begin() noexcept -> bool {
-        if (opened) {
-            return true;
-        }
-        ui.ctx().pushContainer(*outer);
-        NodeConfig config;
-        config.axis = Axis::Column;
-        config.width = Sizing::grow();
-        config.height = Sizing::fit();
-        config.gap = ui.ctx().style().itemSpacing.y;
-        Node &node = ui.ctx().newNode(config, nullptr, nullptr, nullptr);
-        inner = &node;
+        // 构造即进入：外层滚动节点 + 内部的撑满宽度列。
         ui.ctx().pushContainer(node);
+        NodeConfig innerConfig;
+        innerConfig.axis = Axis::Column;
+        innerConfig.width = Sizing::grow();
+        innerConfig.height = Sizing::fit();
+        innerConfig.gap = ui.ctx().style().itemSpacing.y;
+        ui.ctx().pushContainer(ui.ctx().newNode(innerConfig, nullptr, nullptr, nullptr));
         opened = true;
-        return true;
     }
 
     inline void ScrollArea::close() noexcept {

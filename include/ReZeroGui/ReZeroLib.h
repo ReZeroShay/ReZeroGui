@@ -1119,7 +1119,7 @@ namespace ReZeroGui {
     //
     // 结果既避开 0 也避开 0xFFFFFFFF：前者是被 0 当哨兵的地方（`result == 0 ? 1u` 的老规矩），
     // 后者是 Id.h 的 InvalidId——全库用它表示"没有"（没有焦点、没有弹窗、没有鼠标属主）。
-    // 一个控件标签要是哈希到 InvalidId，它就会永远被当成"没有"，既不能聚焦也拖不动，
+    // 一个控件 id 要是哈希到 InvalidId，它就会永远被当成"没有"，既不能聚焦也拖不动，
     // 而这点代价（一次比较）换掉一整类 2^-32 的怪事很划算。
     constexpr std::uint32_t hashBytes(const char8_t *data, std::size_t size,
                                       std::uint32_t seed = 2166136261u) noexcept {
