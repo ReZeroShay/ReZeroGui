@@ -12,7 +12,6 @@ namespace ReZeroGui {
         WindowBorder,
         TitleBackground,
         TitleBackgroundActive,
-        TitleBackgroundCollapsed,
         Border,
         BorderShadow,
         FrameBackground,
@@ -92,7 +91,6 @@ namespace ReZeroGui {
             colors[static_cast<std::size_t>(PixelIndex::WindowBorder)] = Pixel::fromRgba(0x2C313AFF);
             colors[static_cast<std::size_t>(PixelIndex::TitleBackground)] = Pixel::fromRgba(0x1C2029FF);
             colors[static_cast<std::size_t>(PixelIndex::TitleBackgroundActive)] = Pixel::fromRgba(0x2A4C78FF);
-            colors[static_cast<std::size_t>(PixelIndex::TitleBackgroundCollapsed)] = Pixel::fromRgba(0x181B21FF);
             colors[static_cast<std::size_t>(PixelIndex::Border)] = Pixel::fromRgba(0x3A414DFF);
             colors[static_cast<std::size_t>(PixelIndex::BorderShadow)] = Pixel::fromRgba(0x00000055);
             colors[static_cast<std::size_t>(PixelIndex::FrameBackground)] = Pixel::fromRgba(0x22262EFF);
@@ -122,7 +120,6 @@ namespace ReZeroGui {
 
             colors[static_cast<std::size_t>(PixelIndex::TitleBackground)] = Pixel(0.96f, 0.96f, 0.96f, 1.00f);
             colors[static_cast<std::size_t>(PixelIndex::TitleBackgroundActive)] = Pixel(0.82f, 0.82f, 0.82f, 1.00f);
-            colors[static_cast<std::size_t>(PixelIndex::TitleBackgroundCollapsed)] = Pixel(1.00f, 1.00f, 1.00f, 0.51f);
 
             colors[static_cast<std::size_t>(PixelIndex::Text)] = Pixel(0.00f, 0.00f, 0.00f, 1.00f);
             colors[static_cast<std::size_t>(PixelIndex::TextDisabled)] = Pixel(0.60f, 0.60f, 0.60f, 1.00f);
@@ -251,13 +248,11 @@ namespace ReZeroGui {
             set(PixelIndex::Text, text);
             set(PixelIndex::TextDisabled, rgb(palette.subtext0));
 
-            // 窗口。折叠状态比标题栏再暗一档，保持默认风格里"折叠 = 更暗"的关系：
-            // 参考主题的 TitleBgCollapsed 和 TitleBg 是同色，那样收起与展开就分不出来了。
+            // 窗口。
             set(PixelIndex::WindowBackground, base);
             set(PixelIndex::WindowBorder, surface0);
             set(PixelIndex::TitleBackground, rgb(palette.mantle));
             set(PixelIndex::TitleBackgroundActive, surface0);
-            set(PixelIndex::TitleBackgroundCollapsed, crust);
 
             set(PixelIndex::Border, surface1);
             set(PixelIndex::BorderShadow, Pixel::fromRgba(0x00000055u));

@@ -26,13 +26,20 @@ namespace ReZeroGui {
     /// 其余字符（比如中文）在第一次被绘制时栅格化进固定尺寸的图集。图集满了以后，
     /// 新字符回退到 .notdef（豆腐块），而不是塌成零宽或消失。
     ///
-    /// 一次性的字体数据（TrueType 字节）只是借用，必须活到 build() 返回；
+    /// 一次性的字体数据（TrueType 字节）只是借用，必须**活到 FontAtlas 析构**：
+    /// 按需加载会在之后的任意一帧回读这些字节（查 cmap、解析 glyf），不是只看 build()。
     /// 图集本身由这里持有，并通过 atlasImage() 暴露给后端上传纹理。
     struct FontAtlas {
         struct FontParams {
-            const std::uint8_t *data = nullptr; ///< TTF/OTF bytes, non-owning.
+            /// TTF/OTF 字节，借用。必须活到 FontAtlas 析构：按需栅格化会反复读它。
+            /// 注意只支持单个字体的 .ttf/.otf；Windows 的 .ttc 是字体集合，不支持。
+            const std::uint8_t *data = nullptr;
             std::size_t size = 0;
             float sizePixels = defaultFontSizePixels;
+            /// 栅格化质量：每像素每边的采样点数 = 1 << subpixelBits。
+            /// 4 是默认档（16×16 = 256 采样，最平滑也最慢）；小字号用 2（4×4 = 16）就足够，
+            /// 大字号用 3（8×8 = 64）。这是加载字体时最大的开销。
+            std::uint32_t subpixelBits = 4;
             /// 预加载范围。**不是上限**：范围外的字符会在用到时按需栅格化。
             std::uint32_t firstCodepoint = 0x20;
             std::uint32_t lastCodepoint = 0x7E;
@@ -94,11 +101,12 @@ namespace ReZeroGui {
             return static_cast<FontId>(fonts.size() - 1);
         }
 
-        auto loadDefaultFont(float sizePixel = defaultFontSizePixels) {
+        auto loadDefaultFont(float sizePixel = defaultFontSizePixels, std::uint32_t subpixelBits = 4) {
             FontParams params;
             params.data = ProggyForever_Regular_ttf;
             params.size = ProggyForever_Regular_ttf_len;
             params.sizePixels = sizePixel;
+            params.subpixelBits = subpixelBits;
             defaultFontId = addFont(params);
         }
 
@@ -122,6 +130,8 @@ namespace ReZeroGui {
         }
         auto isBuilt() const noexcept -> bool { return built; }
         auto defaultFont() const noexcept -> FontId { return defaultFontId; }
+        /// 已注册的字体数量（含还没 build() 的）。
+        auto fontCount() const noexcept -> std::size_t { return fonts.size(); }
 
         /// 每成功加入一个新字形就 +1；后端据此决定要不要重传图集。
         auto revision() const noexcept -> std::uint32_t { return atlasRevision; }
@@ -319,7 +329,10 @@ namespace ReZeroGui {
         auto fallbackGlyph(Font &font) noexcept -> const ReZeroTrueType::GlyphMetric * {
             if (!font.hasFallback) {
                 ReZeroTrueType::GlyphMetric metric;
-                const auto rasterized = font.rasterizer.rasterizeGlyph(0, 0, font.params.sizePixels, {}, font.raster);
+                ReZeroTrueType::RasterizeParams fallbackParams;
+                fallbackParams.subpixelBits = font.params.subpixelBits;
+                const auto rasterized =
+                    font.rasterizer.rasterizeGlyph(0, 0, font.params.sizePixels, fallbackParams, font.raster);
                 if (!rasterized || !font.atlas.add(font.raster, metric)) {
                     // 连 .notdef 都放不下：退化成空白，但保留前进量，排版不会塌。
                     metric = ReZeroTrueType::GlyphMetric{};
@@ -345,9 +358,10 @@ namespace ReZeroGui {
             }
 
             // 失败的栅格化也要缓存一个空白：否则同一个坏码点会每帧重试。
-            const bool rasterized = static_cast<bool>(font.rasterizer.rasterize(codepoint, font.params.sizePixels,
-                                                                                ReZeroTrueType::RasterizeParams{},
-                                                                                font.raster));
+            ReZeroTrueType::RasterizeParams rasterParams;
+            rasterParams.subpixelBits = font.params.subpixelBits;
+            const bool rasterized = static_cast<bool>(
+                font.rasterizer.rasterize(codepoint, font.params.sizePixels, rasterParams, font.raster));
             ReZeroTrueType::GlyphMetric metric;
             if (!rasterized) {
                 metric.cp = codepoint;
@@ -382,7 +396,7 @@ namespace ReZeroGui {
 
         AllocatorView allocator;
         ReZeroTrueType::AllocatorView ttfAllocator;
-        InplaceVector<Font, 3> fonts;
+        InplaceVector<Font, 8> fonts;
         FontId defaultFontId = InvalidFont;
         std::uint32_t atlasRevision = 0;
         bool built = false;

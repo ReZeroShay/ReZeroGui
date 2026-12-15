@@ -76,7 +76,7 @@ namespace ReZeroGui {
     // 这里只需要一个槽位，而不是一张状态表：同一时间只能编辑一个文本框。
     // 这也是光标位置保存在这里，而不是作为控件的输入输出参数传递的原因。
     //
-    // focused 有意与 InteractionStore::active 区分开来：
+    // focused 有意与 InteractionState::active 区分开来：
     // 文本编辑状态会一直持续到按下 Enter、Escape 或点击其他位置为止；
     // 而鼠标操作的所有权只会持续到一次按压操作结束。
     struct TextEditState {
@@ -98,6 +98,12 @@ namespace ReZeroGui {
     struct PopupState {
         Id id = InvalidId;
         Rect bounds;
+        /// 宿主提供的开关指针：点外部 / Esc 时由 Context 置 false。
+        bool *open = nullptr;
+        /// 打开期间是否吞掉面板外的鼠标输入。
+        bool modal = true;
+        bool dismissOnOutside = true;
+        bool dismissOnEscape = true;
 
         // 弹出窗口最后一次被声明时所在的帧。
         // endFrame() 会关闭其对应控件已经消失的弹出窗口。
@@ -110,6 +116,16 @@ namespace ReZeroGui {
         // 正在监听按键的控件最后一次被声明时所在的帧。
         // 如果该控件消失，就不能让它继续占用键盘输入。
         std::uint32_t frame = 0;
+    };
+
+    /// 一帧内解析出来的交互结果。
+    ///
+    /// 延迟布局之后，命中测试和绘制都在帧末进行；这个快照只在当前帧内
+    /// 从 interact 传给 paint，不跨帧保存，也不对外提供查询。
+    struct InteractionSnapshot {
+        bool hovered = false;
+        bool held = false;
+        bool clicked = false;
     };
 
     // 当前拥有鼠标操作权的对象。
@@ -145,6 +161,10 @@ namespace ReZeroGui {
             float maximum = 0.0f;
             // 正在拖动滚动条时，鼠标相对手柄顶端的偏移（像素）。
             float grabOffset = 0.0f;
+            // 上一帧的视口矩形：滚轮归属要用它判断鼠标在哪个滚动区域里（布局按本帧
+            // 求解出来的尺寸，指针位置却只能对照上一帧的矩形）。
+            Rect viewport;
+            bool viewportValid = false;
             // 最后一次被访问的帧号；见 sweep()。
             std::uint32_t frame = 0;
         };
@@ -227,6 +247,8 @@ namespace ReZeroGui {
         KeyBindState keyBind;
         InteractionState interaction;
         ScrollStates scroll;
+        /// 内置控件（combo / keybind）自己打开的弹窗 owner；点外部关闭时由 Context 清空。
+        Id openPopup = InvalidId;
 
         // 清除所有在 frameIndex 对应帧中未被访问的状态，
         // 防止控件停止被声明后，仍然遗留过期的焦点、弹出窗口、按键绑定或鼠标归属。
@@ -243,6 +265,7 @@ namespace ReZeroGui {
             if (popup.id != InvalidId && popup.frame != frameIndex) {
                 popup.id = InvalidId;
                 popup.bounds = Rect();
+                popup.open = nullptr;
             }
             if (interaction.active != InvalidId && interaction.frame != frameIndex) {
                 interaction.active = InvalidId;

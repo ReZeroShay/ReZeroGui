@@ -1,7 +1,9 @@
 #pragma once
 #include <cassert>
 #include <concepts>
+#include <array>
 #include <cstddef>
+#include <span>
 #include <memory>
 #include <type_traits>
 #include <limits>
@@ -42,10 +44,6 @@
 #    define REZERO_BREAK() ((void)0)
 #endif
 
-#define REZERO_NODISCARD [[nodiscard]]
-#define REZERO_LIKELY(x) (!!(x))
-#define REZERO_UNLIKELY(x) (!!(x))
-
 #if !defined(REZERO_ENABLE_ASSERT)
 #    if defined(NDEBUG)
 #        define REZERO_ENABLE_ASSERT 0
@@ -62,19 +60,6 @@
 #    define REZERO_ASSERT_MSG(expr, msg) ((void)0)
 #endif
 
-#define REZERO_CHECK(expr)                                                                                             \
-    do {                                                                                                               \
-        auto &&checked_ = (expr);                                                                                      \
-        if (!checked_)                                                                                                 \
-            return z::Error{checked_.error()};                                                                         \
-    } while (false)
-
-#define REZERO_TRY(name, expr)                                                                                         \
-    auto name##checked_ = (expr);                                                                                      \
-    if (!name##checked_)                                                                                               \
-        return z::Error{name##checked_.error()};                                                                       \
-    auto name = *name##checked_;                                                                                       \
-    (void)0
 
 namespace ReZeroGui {
 
@@ -133,81 +118,8 @@ namespace ReZeroGui {
         return std::abs(target - next) < 0.0001f ? target : next;
     }
 
-    template <typename T> struct Span {
-        using element_type = T;
-        using value_type = std::remove_cv_t<T>;
-        using size_type = std::size_t;
-        using difference_type = std::ptrdiff_t;
-        using pointer = T *;
-        using const_pointer = const T *;
-        using reference = T &;
-        using const_reference = const T &;
-        using iterator = pointer;
-        using const_iterator = const_pointer;
-
-        constexpr Span() noexcept = default;
-        constexpr Span(pointer ptr, size_type length) : ptr(ptr), length(length) {}
-
-        template <size_t N> constexpr Span(T (&array)[N]) : ptr(array), length(N) {}
-
-        template <typename U>
-            requires std::convertible_to<U (*)[], element_type (*)[]>
-        constexpr Span(const Span<U> &other) noexcept : ptr(other.data()), length(other.size()) {}
-
-        constexpr Span(const Span &) noexcept = default;
-        constexpr Span &operator=(const Span &) noexcept = default;
-
-        constexpr iterator begin() const noexcept { return ptr; }
-        constexpr const_iterator cbegin() const noexcept { return ptr; }
-        constexpr iterator end() const noexcept { return ptr + length; }
-        constexpr const_iterator cend() const noexcept { return ptr + length; }
-
-        constexpr reference operator[](size_type idx) const noexcept {
-            REZERO_ASSERT(idx < length);
-            return ptr[idx];
-        }
-
-        constexpr reference front() const noexcept {
-            REZERO_ASSERT(!empty());
-            return ptr[0];
-        }
-
-        constexpr reference back() const noexcept {
-            REZERO_ASSERT(!empty());
-            return ptr[length - 1];
-        }
-
-        constexpr pointer data() const noexcept { return ptr; }
-
-        constexpr size_type size() const noexcept { return length; }
-        constexpr size_type size_bytes() const noexcept { return length * sizeof(element_type); }
-        [[nodiscard]] constexpr bool empty() const noexcept { return length == 0; }
-
-        constexpr Span first(size_type size) const noexcept {
-            REZERO_ASSERT(size <= length);
-            return {ptr, size};
-        }
-
-        constexpr Span last(size_type size) const noexcept {
-            REZERO_ASSERT(size <= length);
-            return {ptr + (length - size), size};
-        }
-
-        constexpr Span subspan(size_type offset, size_type size = size_type(-1)) const noexcept {
-            REZERO_ASSERT(offset <= length);
-            if (size == size_type(-1)) {
-                return {ptr + offset, length - offset};
-            }
-            REZERO_ASSERT(size <= length - offset);
-            return {ptr + offset, size};
-        }
-
-      private:
-        pointer ptr = nullptr;
-        size_type length = 0;
-    };
-
-    template <typename T, std::size_t N> Span(T (&)[N]) -> Span<T>;
+    /// 借用的连续区间（就是 std::span）。
+    template <typename T> using Span = std::span<T>;
 
     /// T must be trivially copyable.
     template <class T>
@@ -467,25 +379,6 @@ namespace ReZeroGui {
             Cur = nullptr;
         }
 
-        [[nodiscard]] std::size_t used() const noexcept {
-            std::size_t total = 0;
-
-            for (const Block *block = Head; block != nullptr; block = block->next) {
-                total += block->offset;
-            }
-
-            return total;
-        }
-
-        [[nodiscard]] std::size_t capacity() const noexcept {
-            std::size_t total = 0;
-
-            for (const Block *block = Head; block != nullptr; block = block->next) {
-                total += block->capacity;
-            }
-
-            return total;
-        }
 
       private:
         static constexpr bool isValidAlignment(std::size_t alignment) noexcept {
@@ -752,56 +645,10 @@ namespace ReZeroGui {
         const Char *first = nullptr;
         size_type length = 0;
     };
-    using StringView = BasicStringView<char>;
     using u8StringView = BasicStringView<char8_t>;
 
-    template <typename T, std::size_t N> class Array {
-        static_assert(N > 0, "Array size must be greater than zero.");
-
-      public:
-        using value_type = T;
-        using size_type = std::size_t;
-        using reference = T &;
-        using const_reference = const T &;
-        using iterator = T *;
-        using const_iterator = const T *;
-
-        constexpr Array() = default;
-
-        template <typename... U>
-            requires(sizeof...(U) == N)
-        constexpr Array(U &&...args) : items{std::forward<U>(args)...} {}
-
-        constexpr auto &&at(this auto &&self, size_type index) noexcept {
-            REZERO_ASSERT(index < N);
-            return std::forward<decltype(self)>(self).items[index];
-        }
-        constexpr auto *data(this auto &&self) noexcept { return std::forward<decltype(self)>(self).items; }
-        constexpr auto size(this auto &&) noexcept -> size_type { return N; }
-
-        constexpr auto &&front(this auto &&self) noexcept { return std::forward<decltype(self)>(self).items[0]; }
-        constexpr auto &&back(this auto &&self) noexcept { return std::forward<decltype(self)>(self).items[N - 1]; }
-
-        constexpr auto *begin(this auto &&self) noexcept { return std::forward<decltype(self)>(self).items; }
-        constexpr auto *end(this auto &&self) noexcept { return std::forward<decltype(self)>(self).items + N; }
-
-        constexpr auto &&operator[](this auto &&self, size_type index) noexcept {
-            REZERO_ASSERT(index < N);
-            return std::forward<decltype(self)>(self).items[index];
-        }
-
-        constexpr void fill(this auto &&self, const T &value)
-            requires std::assignable_from<T &, const T &>
-        {
-            for (auto &item : self.items) {
-                item = value;
-            }
-        }
-
-      private:
-        // The array member manages the object's lifetime automatically.
-        T items[N];
-    };
+    /// 定长数组（就是 std::array）。
+    template <typename T, std::size_t N> using Array = std::array<T, N>;
 
     template <typename T, std::size_t Capacity> class InplaceVector {
       public:
@@ -1174,12 +1021,9 @@ namespace ReZeroGui {
 
         constexpr Vector2 position() const noexcept { return Vector2(x, y); }
         constexpr Vector2 size() const noexcept { return Vector2(width, height); }
-        constexpr Vector2 minPoint() const noexcept { return Vector2(x, y); }
         constexpr Vector2 maxPoint() const noexcept { return Vector2(x + width, y + height); }
         constexpr Vector2 center() const noexcept { return Vector2(x + width * 0.5f, y + height * 0.5f); }
 
-        constexpr float minX() const noexcept { return x; }
-        constexpr float minY() const noexcept { return y; }
         constexpr float maxX() const noexcept { return x + width; }
         constexpr float maxY() const noexcept { return y + height; }
 
@@ -1189,27 +1033,11 @@ namespace ReZeroGui {
             return point.x >= x && point.y >= y && point.x < x + width && point.y < y + height;
         }
 
-        constexpr bool contains(const Rect &other) const noexcept {
-            return other.x >= x && other.y >= y && other.maxX() <= maxX() && other.maxY() <= maxY();
-        }
 
         constexpr bool overlaps(const Rect &other) const noexcept {
             return other.x < maxX() && other.y < maxY() && other.maxX() > x && other.maxY() > y;
         }
 
-        constexpr Rect withPosition(Vector2 position) const noexcept {
-            return Rect(position.x, position.y, width, height);
-        }
-
-        constexpr Rect withSize(Vector2 size) const noexcept { return Rect(x, y, size.x, size.y); }
-
-        constexpr Rect withOffset(Vector2 offset) const noexcept {
-            return Rect(x + offset.x, y + offset.y, width, height);
-        }
-
-        constexpr Rect expanded(float amount) const noexcept {
-            return Rect(x - amount, y - amount, width + amount * 2.0f, height + amount * 2.0f);
-        }
 
         /// Intersection of this rectangle with \p other. May be empty.
         constexpr Rect intersected(const Rect &other) const noexcept {
@@ -1291,7 +1119,7 @@ namespace ReZeroGui {
     //
     // 结果既避开 0 也避开 0xFFFFFFFF：前者是被 0 当哨兵的地方（`result == 0 ? 1u` 的老规矩），
     // 后者是 Id.h 的 InvalidId——全库用它表示"没有"（没有焦点、没有弹窗、没有鼠标属主）。
-    // 一个控件标签要是哈希到 InvalidId，它就会永远被当成"没有"，既不能聚焦也拖不动，
+    // 一个控件 id 要是哈希到 InvalidId，它就会永远被当成"没有"，既不能聚焦也拖不动，
     // 而这点代价（一次比较）换掉一整类 2^-32 的怪事很划算。
     constexpr std::uint32_t hashBytes(const char8_t *data, std::size_t size,
                                       std::uint32_t seed = 2166136261u) noexcept {

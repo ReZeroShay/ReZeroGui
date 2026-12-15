@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(ReZeroGui
     VERSION 0.1.0
-    DESCRIPTION "A lightweight immediate mode GUI library for embedders"
+    DESCRIPTION "A lightweight flex-first immediate mode GUI library for embedders"
     LANGUAGES CXX
 )
 include(FetchContent)
@@ -10,6 +10,8 @@ include(FetchContent)
 # ----------------------------------------------------------------------
 # Options
 # ----------------------------------------------------------------------
+
+option(REZEROGUI_BUILD_EXAMPLES "Build the ReZeroGui examples" OFF)
 
 message(STATUS "Build the ReZeroGui examples ${REZEROGUI_BUILD_EXAMPLES}")
 
@@ -65,5 +67,6 @@ if(REZEROGUI_BUILD_EXAMPLES)
         add_subdirectory(examples/Dx9Example)
         add_subdirectory(examples/Dx11Example)
         add_subdirectory(examples/Dx12Example)
+        add_subdirectory(examples/ClayDemos)
     endif()
 endif()
